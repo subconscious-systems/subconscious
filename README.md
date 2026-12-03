@@ -4,6 +4,8 @@ Log in to Subconscious, then run coding agents against the Subconscious gateway.
 
 ## Quick start
 
+`subc` runs on Node.js. Node 22.20 or later is required; older versions still connect, but without post-quantum key exchange.
+
 Install with npm:
 
 ```bash
@@ -28,7 +30,7 @@ The curl installer downloads the `subconscious-cli` tarball from the npm
 registry, checks it against the registry's integrity hash, and installs it in
 `~/.local/share/subconscious-cli` with a `subc` link in `~/.local/bin`. It does
 not need npm, so a registry policy that blocks `npm install -g` does not stop
-it. Node.js 18 or newer must already be installed, because `subc` runs on it.
+it. Node.js 22.20 or newer must already be installed, because `subc` runs on it.
 If `~/.local/bin` is not on your `PATH`, the installer prints the line to add.
 Run it again to reinstall or update. These variables change its defaults:
 
@@ -114,7 +116,7 @@ Windows has its own implementation in `bin/windows/`, selected only when
 Node runs on Windows. macOS/Linux continue to use the existing, unchanged shell
 runbooks. WSL continues to use the Linux implementation.
 
-Use Node.js 20, 22, or 24 and Windows PowerShell 5.1+ (included with Windows), from either
+Use Node.js 22.20 or newer and Windows PowerShell 5.1+ (included with Windows), from either
 PowerShell or Command Prompt. The Windows CLI integrations do not require Bash,
 `jq`, `curl`, or WSL. The agents themselves must support your Windows version;
 their own dependencies still apply.
