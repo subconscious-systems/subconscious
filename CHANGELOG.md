@@ -1,5 +1,16 @@
 # Changelog
 
+## [9.0.0](https://github.com/subconscious-systems/subconscious/compare/v8.3.0...v9.0.0) (2026-12-03)
+
+
+### ⚠ BREAKING CHANGES
+
+* subconscious-cli now requires Node.js 22.20 or later. Node 22.20 bundles OpenSSL 3.5, which offers post-quantum hybrid key exchange (X25519MLKEM768) by default. The curl installer refuses older Node. Update Node before you upgrade subc.
+
+### Features
+
+* require Node.js 22.20 or later ([e1e5b1b](https://github.com/subconscious-systems/subconscious/commit/e1e5b1bdcc283a4643e9134de4bf0749dcc68445))
+
 ## [8.3.0](https://github.com/subconscious-systems/subconscious/compare/v8.2.1...v8.3.0) (2026-11-24)
 
 
