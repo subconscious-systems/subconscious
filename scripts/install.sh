@@ -67,7 +67,7 @@ main() {
   command -v curl >/dev/null 2>&1 || fail 'curl is required.'
   command -v tar >/dev/null 2>&1 || fail 'tar is required.'
   command -v node >/dev/null 2>&1 ||
-    fail "Node.js was not found. subc runs on Node.js 18 or newer. Install it from ${node_url}, then run this installer again."
+    fail "Node.js was not found. subc runs on Node.js 22.20 or newer. Install it from ${node_url}, then run this installer again."
 
   [[ "$version" =~ ^[0-9A-Za-z][0-9A-Za-z.+-]*$ ]] ||
     fail "SUBC_VERSION must be a version such as 6.1.0 or a tag such as latest, not '${version}'."
@@ -84,22 +84,23 @@ main() {
     fail "Could not get ${package}@${version} from ${registry}. Check the version and your network."
 
   # meta.env holds shell-quoted values written by Node: the version, the
-  # tarball URL, its integrity hash, and the Node major version it needs.
+  # tarball URL, its integrity hash, and the lowest Node version it needs.
   node - "$TMP_DIR/meta.json" "$package" >"$TMP_DIR/meta.env" <<'NODE' ||
 const fs = require('node:fs');
 const meta = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const dist = meta.dist || {};
 if (meta.name !== process.argv[3]) process.exit(1);
 if (!meta.version || !dist.tarball || !dist.integrity) process.exit(1);
-const engine = /^>=\s*(\d+)/.exec((meta.engines && meta.engines.node) || '');
+const engine = /^>=\s*(\d+)(?:\.(\d+))?/.exec((meta.engines && meta.engines.node) || '');
 const quote = (value) => `'${String(value).split("'").join("'\\''")}'`;
 console.log(`pkg_version=${quote(meta.version)}`);
 console.log(`tarball=${quote(dist.tarball)}`);
 console.log(`integrity=${quote(dist.integrity)}`);
 console.log(`node_major=${quote(engine ? engine[1] : 18)}`);
+console.log(`node_minor=${quote((engine && engine[2]) || 0)}`);
 NODE
     fail "The registry answer for ${package}@${version} is not ${package}, or has no version, tarball, or integrity hash."
-  local pkg_version tarball integrity node_major
+  local pkg_version tarball integrity node_major node_minor
   # shellcheck disable=SC1091
   . "$TMP_DIR/meta.env"
 
@@ -108,10 +109,11 @@ NODE
     *) fail "The tarball URL must be ${scheme}://, not '${tarball}'." ;;
   esac
 
-  local have_major
-  have_major="$(node -p 'process.versions.node.split(".")[0]')"
-  [ "$have_major" -ge "$node_major" ] ||
-    fail "subc ${pkg_version} needs Node.js ${node_major} or newer, and this is $(node --version). Upgrade Node.js from ${node_url}, then run this installer again."
+  local have_major have_minor
+  IFS=. read -r have_major have_minor _ <<<"$(node -p 'process.versions.node')"
+  [ "$have_major" -gt "$node_major" ] ||
+    { [ "$have_major" -eq "$node_major" ] && [ "$have_minor" -ge "$node_minor" ]; } ||
+    fail "subc ${pkg_version} needs Node.js ${node_major}.${node_minor} or newer, and this is $(node --version). Upgrade Node.js from ${node_url}, then run this installer again."
 
   local current=''
   [ -f "$INSTALL_DIR/package.json" ] &&
