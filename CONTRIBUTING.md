@@ -4,7 +4,7 @@ This repository is the `subc` CLI, published as `subconscious-cli`.
 
 ## Prerequisites
 
-- Node.js 18 or newer. CI uses Node 22.
+- Node.js 22.20 or newer. CI uses Node 22.
 - Go, because `npm run test:tui` and `prepack` build the native TUI.
 
 ## Setup

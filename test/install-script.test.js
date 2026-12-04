@@ -19,7 +19,7 @@ async function fakeRegistry(root) {
   await fs.mkdir(versions, { recursive: true });
   const publish = async (
     version,
-    { tags = [], integrity, failAfterSwap = false } = {},
+    { tags = [], integrity, failAfterSwap = false, engine = '>=18' } = {},
   ) => {
     const src = path.join(root, `src-${version}`);
     await fs.mkdir(path.join(src, 'package/bin/native'), { recursive: true });
@@ -42,7 +42,7 @@ async function fakeRegistry(root) {
     const meta = JSON.stringify({
       name: 'subconscious-cli',
       version,
-      engines: { node: '>=18' },
+      engines: { node: engine },
       dist: {
         tarball: pathToFileURL(tarball).href,
         integrity: integrity ?? `sha512-${digest}`,
@@ -197,6 +197,40 @@ test('install.sh restores the old install when the new one fails after the swap'
   assert.equal(execFileSync(link, { encoding: 'utf8' }).trim(), '1.0.0');
   const share = await fs.readdir(path.join(root, 'home/.local/share'));
   assert.deepEqual(share, ['subconscious-cli']);
+});
+
+test('install.sh refuses a Node.js older than the release needs', {
+  skip,
+}, async () => {
+  const root = realpathSync(
+    await fs.mkdtemp(path.join(os.tmpdir(), 'subc-install-')),
+  );
+  const registry = await fakeRegistry(root);
+  const [major, minor] = process.versions.node.split('.').map(Number);
+  await registry.publish('1.0.0', { engine: `>=${major}.${minor}` });
+  await registry.publish('1.1.0', { engine: `>=${major}.${minor + 1}` });
+  await registry.publish('1.2.0', { engine: `>=${major + 1}` });
+
+  const same = install(root, registry.url, { SUBC_VERSION: '1.0.0' });
+  assert.equal(same.status, 0, same.stderr);
+
+  const newerMinor = install(root, registry.url, { SUBC_VERSION: '1.1.0' });
+  assert.equal(newerMinor.status, 1);
+  assert.ok(
+    newerMinor.stderr.includes(
+      `subc 1.1.0 needs Node.js ${major}.${minor + 1} or newer`,
+    ),
+    newerMinor.stderr,
+  );
+
+  const newerMajor = install(root, registry.url, { SUBC_VERSION: '1.2.0' });
+  assert.equal(newerMajor.status, 1);
+  assert.ok(
+    newerMajor.stderr.includes(`subc 1.2.0 needs Node.js ${major + 1}.0`),
+    newerMajor.stderr,
+  );
+  const link = path.join(root, 'home/.local/bin/subc');
+  assert.equal(execFileSync(link, { encoding: 'utf8' }).trim(), '1.0.0');
 });
 
 test('install.sh refuses a registry that is not https', { skip }, async () => {

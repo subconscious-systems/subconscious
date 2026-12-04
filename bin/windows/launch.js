@@ -56,10 +56,11 @@ function claudeLaunch(agent, argv, env) {
 }
 
 function plannedLaunch(agent, argv, env) {
-  const plan =
-    agent.id === 'claude-code'
-      ? claudeLaunch(agent, argv, env)
-      : launchPlan(agent, { env, args: argv });
+  if (agent.id !== 'claude-code') {
+    const plan = launchPlan(agent, { env, args: argv });
+    return { command: plan.argv[0], args: plan.argv.slice(1), env: plan.env };
+  }
+  const plan = claudeLaunch(agent, argv, env);
   return { command: plan.argv[0], args: plan.argv.slice(1), env: plan.env };
 }
 

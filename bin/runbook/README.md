@@ -8,13 +8,12 @@ the default gateway, model capabilities, and the settings every agent uses
 
 | Agent | Launch | Setup |
 | --- | --- | --- |
-| `opencode` | binary | `install.sh` (leftover status/uninstall) |
+| `opencode` | `run.sh` | `install.sh` (leftover status/uninstall) |
 | `claude-code` | binary | `install.sh` (leftover status/uninstall) |
-| `codex` | `run.sh` | `install.sh` (hooks) |
+| `codex` | `run.sh` | `install.sh` (removes hooks from older versions) |
 | `pi` | `run.sh` | `install.sh` (provider and extensions) |
-| `copilot` | none | `install.sh` (provider and hooks) |
+| `copilot` | none | `install.sh` (provider and prompt hook) |
 | `deepseek-harness` | `run.sh` | none |
-| `cursor` | none | `install.sh` (hooks) |
 
 ## What `agent.json` holds and who reads it
 
@@ -61,6 +60,14 @@ declares no defaults, flags, or argv of its own.
 
 Setup scripts (`install.sh`) get the same inputs and keep their own
 `install|status|uninstall` command line.
+
+A protocol launch is a Codex launch that a host starts many times to probe
+Codex. `subc t3` (T3 Code) uses it. It sets `SUBC_CODEX_PROTOCOL_LAUNCH=1` and
+`SUBC_CODEX_CATALOG_FILE`. Codex's `run.sh` then skips the cleanup of old
+hooks (`subc t3 install` does it once) and replaces that one catalog file only
+when its content changes. Ordinary
+launches leave both variables unset. T3 Code is a host for Codex, not an
+agent, so it has no agent file here; its code is `bin/t3*.js`.
 
 ## Adding or changing an agent
 

@@ -4,6 +4,8 @@ Log in to Subconscious, then run coding agents against the Subconscious gateway.
 
 ## Quick start
 
+`subc` runs on Node.js. Node 22.20 or later is required; older versions still connect, but without post-quantum key exchange.
+
 Install with npm:
 
 ```bash
@@ -28,7 +30,7 @@ The curl installer downloads the `subconscious-cli` tarball from the npm
 registry, checks it against the registry's integrity hash, and installs it in
 `~/.local/share/subconscious-cli` with a `subc` link in `~/.local/bin`. It does
 not need npm, so a registry policy that blocks `npm install -g` does not stop
-it. Node.js 18 or newer must already be installed, because `subc` runs on it.
+it. Node.js 22.20 or newer must already be installed, because `subc` runs on it.
 If `~/.local/bin` is not on your `PATH`, the installer prints the line to add.
 Run it again to reinstall or update. These variables change its defaults:
 
@@ -60,7 +62,6 @@ so OpenCode, Claude Code, Codex, and DeepSeek Harness can launch immediately.
 Persistent editor and Pi integrations are installed per agent:
 
 ```bash
-subc cursor install
 subc copilot install
 subc pi
 subc <agent> uninstall
@@ -90,7 +91,7 @@ profile; they do not authenticate, install, configure, or launch anything:
 subc opencode help
 subc claude help
 subc codex help
-subc cursor help
+subc copilot help
 subc config help
 subc login help
 ```
@@ -115,7 +116,7 @@ Windows has its own implementation in `bin/windows/`, selected only when
 Node runs on Windows. macOS/Linux continue to use the existing, unchanged shell
 runbooks. WSL continues to use the Linux implementation.
 
-Use Node.js 20, 22, or 24 and Windows PowerShell 5.1+ (included with Windows), from either
+Use Node.js 22.20 or newer and Windows PowerShell 5.1+ (included with Windows), from either
 PowerShell or Command Prompt. The Windows CLI integrations do not require Bash,
 `jq`, `curl`, or WSL. The agents themselves must support your Windows version;
 their own dependencies still apply.
@@ -127,7 +128,6 @@ subc.cmd claude
 subc codex
 subc opencode
 subc dsh
-subc cursor install
 subc copilot install
 subc pi
 subc config edit notepad
@@ -155,13 +155,13 @@ and the native TUI use Windows paths and processes. Profile editing defaults to
 Notepad, honors `VISUAL`/`EDITOR`, and supports `code`/`code-insiders` with `--wait`.
 The existing profile location remains `%USERPROFILE%\.subconscious`.
 
-Cursor, Copilot, Codex, and Pi setup use native JSON merges and Node hooks. Other
-providers and hooks are preserved; malformed configuration is left unchanged.
-Hook credentials are stored in `subconscious-windows.json` within the agent's
-user directory; treat that file as a secret. Copilot's model provider still uses
+Copilot and Pi setup use native JSON merges, and Copilot gets a Node prompt
+hook. Other providers and hooks are preserved; malformed configuration is left
+unchanged. Copilot's hook credentials are stored in
+`%USERPROFILE%\.copilot\subconscious-windows.json`; treat that file as a secret. Copilot's model provider still uses
 VS Code's secret store and prompts for its key. Its configuration goes under
 `%APPDATA%\Code\User` (or Code - Insiders/VSCodium). Rerun install after moving
-your Node installation, because hooks record the absolute Node executable path.
+your Node installation, because the hook records the absolute Node executable path.
 
 Run `npm run test:windows` from the repository root for the separate Windows suite. The
 Windows CI job also builds/tests the Go TUI. Existing Unix tests and runbooks
@@ -173,13 +173,56 @@ The packaged integrations live in `bin/runbook`.
 
 | Command | Behavior |
 | --- | --- |
-| `subc opencode` | Launch OpenCode with the runbook provider, client header, and context/output limits |
-| `subc claude` | Launch Claude Code with the runbook environment, context limits, subagent limits, and OTEL usage reporting |
-| `subc codex` | Launch Codex with the runbook provider, temporary model catalog, and surgically merged compaction hooks |
+| `subc opencode` | Launch OpenCode with the runbook provider, image window plugin, and context/output limits |
+| `subc claude` | Launch Claude Code with the runbook environment, context limits, and subagent limits |
+| `subc codex` | Launch Codex with the runbook provider and a temporary model catalog |
 | `subc pi` | Refresh the Pi provider from the live catalog, then launch |
-| `subc copilot install` | Install/update the VS Code custom endpoint and Copilot hooks |
+| `subc copilot install` | Install/update the VS Code custom endpoint and the Copilot prompt hook |
 | `subc dsh` | Launch the DeepSeek Harness Web UI with a temporary provider populated from the live catalog |
-| `subc cursor install` | Install/update Cursor conversation and compaction hooks (Cursor desktop app and IDE only — the Cursor CLI is not supported) |
+
+### `subc opencode`
+
+- The OpenCode key setting in a profile is now `SUBC_OPENCODE_API_KEY`. subc does not use an old `OPENCODE_API_KEY` line as the key, and never exports it to OpenCode. Plain launches of the other agents still pass every profile line to their env, so remove the old line.
+- An `OPENCODE_API_KEY` exported in your shell no longer reaches OpenCode. OpenCode uses that name for its own opencode.ai key.
+- OpenCode lists only Subconscious models, because the launch config sets `enabled_providers` to the Subconscious provider.
+
+## T3 Code
+
+`subc t3 install` adds three providers to T3 Code: Subconscious (Codex), Subconscious (Claude), and Subconscious (OpenCode). Each one runs that CLI on your hosted Subconscious models. The Claude and OpenCode providers are in beta. `subc t3` supports macOS and Linux, and the default profile only.
+
+```bash
+subc t3 install                   # every provider whose CLI is found
+subc t3 install --provider claude # one provider; repeat --provider for more
+subc t3 status                    # needs no network and no key
+subc t3 uninstall
+```
+
+Install checks each CLI, the default profile's saved key, and the live key-scoped model catalog before it changes anything. Without `--provider`, it skips a provider whose CLI is missing or refused, such as an old CLI, and installs the others. With `--provider`, every named provider must pass.
+
+For each provider, install writes a launcher, such as `~/.subconscious/bin/subc-t3-codex`, and one entry, such as `subconscious-codex`, in `~/.t3/userdata/settings.json` (or `$T3CODE_HOME/userdata/settings.json`). It backs up the settings file to `~/.subconscious/t3/backups/` first. It refuses malformed or symlinked settings, the old `providers` format, a managed policy, and an entry with subc's ID that subc did not write. For Codex, install and uninstall also remove the compaction hooks that older subc versions left in `~/.codex`, and keep your own hooks. T3 Code reloads its settings by itself.
+
+Each launcher pins this Node, this subc package, and the CLI that install found. Every launch reads the default profile again. If the key-scoped catalog cannot be read, the CLI does not start. Each provider uses the same folders as the matching subc command, such as `~/.codex`, `~/.claude`, and `~/.config/opencode`, and subc writes nothing there. Status shows each entry, launcher, and home, and exits 1 only when it cannot read the T3 Code settings. Uninstall removes the entries and the launchers, and keeps your threads.
+
+| Provider | Commands that get the Subconscious launch | Key carrier |
+| --- | --- | --- |
+| Codex | `app-server` and `exec`. `--version`, help, `mcp list`, and `mcp get` run the real Codex. Apps and plugins stay off unless the profile sets `CODEX_EXTERNAL_TOOLS=true`. | `SUBCONSCIOUS_API_KEY` |
+| Claude Code 2.1.280+ | A command with `--input-format`, `--output-format`, `-p`, or `--print`. `--version`, help, and `update` run the real Claude Code. | `ANTHROPIC_AUTH_TOKEN` |
+| OpenCode 2.0.18+ | `opencode serve`, which T3 Code runs as one helper for all threads. `--version` and `--help` run the real OpenCode. | `SUBCONSCIOUS_API_KEY` |
+
+Claude Code notes:
+
+- Use T3 Code 0.1.11 or newer. Older versions list only the built-in Claude models on this provider, and install warns about that.
+- T3 Code also lists its built-in Claude models on this provider. A model outside your catalog runs as the default profile's model, and T3 Code shows no notice of that.
+
+OpenCode notes:
+
+- A new key or model applies after the helper restarts: restart T3 Code, or wait until its OpenCode threads have been idle for 30 minutes.
+- Keep the provider's Server URL and Server password empty, because T3 Code skips the launcher when a Server URL is set.
+- If T3 Code is force-killed, its helper keeps running with the key until T3 Code starts again and stops it.
+
+T3 Code writes thread titles and commit messages with its own text generation setting, which defaults to its built-in Codex provider. To use Subconscious there, pick a Subconscious provider in T3 Code's settings.
+
+The launcher's first line, `#!/usr/bin/env -S bash -p`, needs bash and an `env` that supports `-S`: macOS, or GNU coreutils 8.30 or newer.
 
 ## Headless runs
 
@@ -294,7 +337,7 @@ Coding agents resend every screenshot on every turn, so a long computer-use or s
 
 | Agent | How subc applies it |
 | --- | --- |
-| OpenCode | A plugin loaded from the launch config (`bin/runbook/opencode/subconscious-image-window.ts`) that gives the provider a trimming `fetch`. |
+| OpenCode | A plugin loaded from the launch config (`bin/runbook/opencode/plugin/server.ts`) that rewrites each request body before upload. |
 | Pi | An extension installed with the provider (`bin/runbook/image-window/index.ts`, on `before_provider_request`). |
 
 The rule is in `bin/runbook/image-window/window.js`. `SUBCONSCIOUS_IMAGE_WINDOW_SOFT_MIB` and `SUBCONSCIOUS_IMAGE_WINDOW_HARD_MIB` change the two limits (defaults 25 and 30). Text-only models are left alone, and a request the integrations do not recognize is sent unchanged.
@@ -323,8 +366,8 @@ characters. Tool payloads, tool results, system prompts, and hidden reasoning
 are not copied. Source transcripts remain owned by their original harness and
 are never rewritten.
 
-Cursor and GitHub Copilot sessions are not listed because their IDE-owned
-conversation stores do not expose a stable local resume interface. A session
+GitHub Copilot sessions are not listed because its IDE-owned
+conversation store does not expose a stable local resume interface. A session
 whose local transcript is missing remains available for native resume but does
 not offer cross-harness destinations.
 
@@ -346,7 +389,6 @@ Persistent writes are merge/unmerge only. They never replace a user's
 provider list. Remove Subconscious files with the matching uninstall command:
 
 ```bash
-subc cursor uninstall
 subc copilot uninstall
 subc pi uninstall
 subc codex uninstall
@@ -355,21 +397,36 @@ subc opencode uninstall
 ```
 
 `subc claude uninstall` and `subc opencode uninstall` only clean leftover files
-from older overwrite-style setup. Launch those agents with `subc claude` /
-`subc opencode`; they do not need install.
+from older overwrite-style setup. `subc claude` writes nothing persistent: it
+passes routing, credentials and the model picker through the launch env and
+`--settings`, and sessions use your own Claude config (~/.claude, or your
+CLAUDE_CONFIG_DIR). Launch those agents with `subc claude` / `subc opencode`;
+they do not need install.
 
 Inspect a persistent integration with `subc <agent> status`. A one-off
 `--api-key` passed to install takes precedence for that command but is not
 saved to the selected profile.
 
-Cursor still requires enabling its OpenAI API Key Override in Cursor Settings.
 Copilot requires entering the custom endpoint key once through VS Code's
 Manage Language Models UI. The install scripts print the relevant next steps.
 Its Custom Endpoint provider uses the Messages API at `/v1/messages` by
 default; rerun `subc copilot install` to migrate an older Chat Completions entry.
 
-The runbook scripts require Bash. Cursor, Copilot, Pi, and Codex hook merge
-also require `jq`; Cursor and Copilot also require `curl`.
+The runbook scripts require Bash. Copilot and Pi setup also require `jq`, and
+the Copilot hook also requires `curl`.
+
+### Removing hooks from older versions
+
+Older versions also installed compaction reporting: Codex `PreCompact` and
+`PostCompact` hooks in `~/.codex/hooks.json`, a Copilot `PreCompact` hook, and
+a Pi compaction extension, each with its own env file. subc no longer installs
+them. `subc codex install`, `subc codex uninstall`, and every `subc codex`
+launch strip only the Subconscious entries from `hooks.json` and delete the
+hook script, its env file, and its log directory. `subc copilot install`
+rewrites the Copilot hooks file without `PreCompact` and deletes
+`~/.copilot/subconscious-compact-pending`. `subc pi install`, which every
+`subc pi` launch runs, deletes `subconscious-compaction.ts` and
+`subconscious.env`. The Windows setup does the same with its own files.
 
 `subc dsh` defaults to the DeepSeek Harness Web UI. It injects an ephemeral
 Cordis overlay containing the active gateway URL, selected model, token limits,
@@ -434,7 +491,7 @@ subc -p staging config \
   --model subconscious/glm-5.3-marathon
 
 subc -p staging claude
-subc -p staging cursor install
+subc -p staging copilot install
 ```
 
 You can also select one with `SUBC_PROFILE=staging`. Explicit shell variables
@@ -468,7 +525,7 @@ export SUBCONSCIOUS_MODEL=subconscious/glm-5.3-marathon
 ```
 
 Every launch and install fetches the same live catalog without caching. Codex,
-OpenCode, Pi, Copilot, Cursor, and DeepSeek Harness receive the complete model
+OpenCode, Pi, Copilot, and DeepSeek Harness receive the complete model
 list. The selected profile model is listed first only while the gateway still
 advertises it.
 OpenCode rebuilds its isolated runtime provider on every `subc opencode` launch,
@@ -481,10 +538,7 @@ custom model option. The CLI remaps those aliases to the live catalog, then
 replaces the built-in `/model` lineup (`modelPicker.replaceBuiltInOptions`) and
 allowlists only those models (`availableModels`) so Anthropic Fable and
 ungranted slugs do not appear. Any other model can still be selected with
-`subc claude --model MODEL`. Cursor requires adding
-the printed model IDs in its OpenAI API Key Override settings. Use the printed
-`/v1` Base URL in Cursor Settings; the profile itself stores the gateway origin
-so correlation hooks can post to `/v1/agent-hooks`.
+`subc claude --model MODEL`.
 
 The default gateway is `https://api.subconscious.dev`. Profiles containing
 the former exact default (`https://api.subconscious.dev`) migrate automatically;

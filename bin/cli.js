@@ -35,6 +35,7 @@ import {
 } from './harness-manifest.js';
 import { headlessPromptIndex } from './headless-args.js';
 import { resolveModelCatalog } from './models.js';
+import { ensureSystemCa, refuseUnsupportedSystemCa } from './network.js';
 import {
   configCommand,
   DEFAULT_PROFILE,
@@ -44,11 +45,13 @@ import {
   printConfigHelp,
   RUNBOOK_DEFAULTS,
   resolvedModelSetting,
+  systemCaEnabledFor,
   updatePlatformUrlCommand,
   updateUrlCommand,
   validateProfileName,
 } from './profiles.js';
 import { sessionsCommand } from './sessions.js';
+import { printT3Help, t3Command } from './t3.js';
 import { runTui } from './tui.js';
 import { showUpdateNotice } from './update-check.js';
 import { upgradeCommand } from './upgrade.js';
@@ -56,6 +59,25 @@ import { printUsageHelp, usageCommand } from './usage.js';
 
 function isHelpArg(arg) {
   return arg === 'help' || arg === '-h' || arg === '--help';
+}
+
+// Commands that never make a network request.
+const OFFLINE_COMMANDS = new Set([
+  '--help',
+  '-h',
+  'help',
+  'config',
+  'update-key',
+  'logout',
+  'setup',
+  'settings',
+  'cursor',
+]);
+
+function needsNetwork(args) {
+  // subc t3 status and uninstall must work offline.
+  if (args[0] === 't3') return args[1] === 'install';
+  return !OFFLINE_COMMANDS.has(args[0]) && !isHelpArg(args[1]);
 }
 
 function printHelp() {
@@ -94,6 +116,9 @@ function printHelp() {
 ${agents}
     ${c.cyan}harness-manifest${c.reset}  Print how each agent is installed and launched (JSON)
 
+  ${c.bold}Hosts${c.reset}
+    ${c.cyan}t3${c.reset}           Add Codex, Claude Code, and OpenCode providers to T3 Code (macOS, Linux)
+
   ${c.bold}Options${c.reset}
     ${c.dim}--model <id>${c.reset}   Model to use (profile MODEL, or first live catalog model if UNSET)
     ${c.dim}-p, --profile${c.reset}  Select a profile (default: default)
@@ -115,12 +140,15 @@ ${agents}
     ${c.dim}$${c.reset} subc feedback --subject "Bug" --message "Playground won't load"
     ${c.dim}$${c.reset} subc claude
     ${c.dim}$${c.reset} subc claude help
-    ${c.dim}$${c.reset} subc cursor install
-    ${c.dim}$${c.reset} subc cursor uninstall
+    ${c.dim}$${c.reset} subc copilot install
+    ${c.dim}$${c.reset} subc copilot uninstall
     ${c.dim}$${c.reset} subc pi install
     ${c.dim}$${c.reset} subc harness-manifest --json
     ${c.dim}$${c.reset} subc codex headless "fix the failing test"
     ${c.dim}$${c.reset} subc -p staging codex
+
+  ${c.bold}Network${c.reset}
+    Behind a proxy or a TLS-inspecting firewall? Run ${c.cyan}subc login help${c.reset}.
 
   ${c.dim}Use subc <command> help for command-specific usage.${c.reset}
 `);
@@ -136,6 +164,16 @@ Usage:
 Authenticate and save an API key to the selected profile.
 Opens a browser to a one-time login link. If the browser does not open, use the URL printed in the terminal.
 To sign in without a browser, copy an API key from the dashboard and run subc update-key <your-api-key>.
+
+Behind a proxy or firewall:
+  If login fails with ENOTFOUND, ECONNREFUSED or a timeout, the network may require a proxy.
+  Set HTTPS_PROXY=http://host:port (or http://user:pass@host:port) and retry.
+  NO_PROXY=host1,.example.com lists hosts to reach directly, not through the proxy.
+  If the error names a certificate (SELF_SIGNED_CERT_IN_CHAIN, UNABLE_TO_VERIFY_LEAF_SIGNATURE),
+  the proxy re-signs TLS traffic. Ask IT for its root certificate, then either:
+    export NODE_EXTRA_CA_CERTS=/path/to/corporate-root-ca.pem
+    or set SYSTEM_CA=on in the profile (subc config edit) to trust the OS certificate store. Needs Node 22.15 or newer.
+  If nothing works, subc update-key <your-api-key> saves a key without any network request.
 `,
   logout: `
 Usage:
@@ -143,7 +181,8 @@ Usage:
   subc -p NAME logout
   subc logout help
 
-Remove the selected profile's saved API key. Non-secret settings are kept.
+Revoke the selected profile's login key on Subconscious, then remove the saved
+key. Keys not created by subc login stay active. Non-secret settings are kept.
 `,
   whoami: `
 Usage:
@@ -227,7 +266,7 @@ session with a bounded, text-only handoff from the source conversation.
 
 function printRetiredSetup(args = []) {
   const maybeAgent = resolveAgent(args[0]);
-  const command = maybeAgent ? agentCommandName(maybeAgent) : 'cursor';
+  const command = maybeAgent ? agentCommandName(maybeAgent) : 'copilot';
   console.error(`
   ${c.red}subc setup is no longer used.${c.reset} Use the agent command instead:
 
@@ -245,6 +284,25 @@ function printRetiredSettings() {
     ${c.cyan}subc -p NAME config${c.reset}         Show a profile
     ${c.cyan}subc -p NAME config edit${c.reset}    Open the profile env file
     ${c.cyan}subc config help${c.reset}
+`);
+}
+
+function printRetiredCursor() {
+  console.error(`
+  ${c.red}subc no longer supports Cursor.${c.reset} Support ended in October 2026.
+
+  To remove hooks that an earlier subc installed, open ~/.cursor/hooks.json
+  and delete the subconscious-hook entries under beforeSubmitPrompt and
+  preCompact. Then delete these files:
+
+    ~/.cursor/hooks/subconscious-hook.sh
+    ~/.cursor/subconscious-hooks.env
+
+  On Windows, the files are under %USERPROFILE%\\.cursor instead:
+
+    %USERPROFILE%\\.cursor\\hooks.json
+    %USERPROFILE%\\.cursor\\hooks\\subconscious-hook.cjs
+    %USERPROFILE%\\.cursor\\subconscious-windows.json
 `);
 }
 
@@ -350,6 +408,23 @@ async function main() {
     return;
   }
 
+  // Trust the OS certificate store before any request when the profile opts in.
+  // Node reads --use-system-ca at startup, so this re-execs once. Commands that
+  // make no request skip it, so help and config edit still work on old Node.
+  if (needsNetwork(args)) {
+    const profile = await loadProfile(profileName);
+    const systemCaEnabled = systemCaEnabledFor(profile);
+    if (refuseUnsupportedSystemCa(systemCaEnabled, profile.path)) return;
+    if (systemCaEnabled && (await ensureSystemCa())) return;
+  }
+
+  // T3 Code is a host, not an agent. It skips the update check, so status
+  // and uninstall make no request and install output stays predictable.
+  if (command === 't3') {
+    process.exitCode = await t3Command(args.slice(1), { profileName });
+    return;
+  }
+
   const launchTui =
     !command &&
     process.stdin.isTTY === true &&
@@ -408,6 +483,15 @@ async function main() {
       printHelp();
       return;
     }
+    if (args[1] === 'cursor') {
+      printRetiredCursor();
+      process.exitCode = 1;
+      return;
+    }
+    if (args[1] === 't3') {
+      printT3Help();
+      return;
+    }
     const agent = resolveAgent(args[1]);
     if (!agent) throw new Error(`Unknown coding agent: ${args[1]}`);
     const profile = await loadProfile(profileName);
@@ -416,13 +500,20 @@ async function main() {
   }
 
   if (command === 'setup') {
-    printRetiredSetup(args.slice(1));
+    if (args[1] === 'cursor') printRetiredCursor();
+    else printRetiredSetup(args.slice(1));
     process.exitCode = 1;
     return;
   }
 
   if (command === 'settings') {
     printRetiredSettings();
+    process.exitCode = 1;
+    return;
+  }
+
+  if (command === 'cursor') {
+    printRetiredCursor();
     process.exitCode = 1;
     return;
   }
@@ -469,6 +560,7 @@ async function main() {
     });
     modelsCommand(catalog.models, {
       selectedModel,
+      entries: catalog.entries,
       error: catalog.error,
       source: catalog.source,
       hasApiKey: Boolean(auth?.key),

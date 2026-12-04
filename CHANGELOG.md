@@ -1,5 +1,137 @@
 # Changelog
 
+## [9.0.0](https://github.com/subconscious-systems/subconscious/compare/v8.3.0...v9.0.0) (2026-12-03)
+
+
+### ⚠ BREAKING CHANGES
+
+* subconscious-cli now requires Node.js 22.20 or later. Node 22.20 bundles OpenSSL 3.5, which offers post-quantum hybrid key exchange (X25519MLKEM768) by default. The curl installer refuses older Node. Update Node before you upgrade subc.
+
+### Features
+
+* require Node.js 22.20 or later ([e1e5b1b](https://github.com/subconscious-systems/subconscious/commit/e1e5b1bdcc283a4643e9134de4bf0749dcc68445))
+
+## [8.3.0](https://github.com/subconscious-systems/subconscious/compare/v8.2.1...v8.3.0) (2026-11-24)
+
+
+### Features
+
+* **t3:** add Claude Code and OpenCode providers to subc t3, and stop the OpenCode key leak ([b99cdda](https://github.com/subconscious-systems/subconscious/commit/b99cdda5e9874bc80a7a54525345fc8a029e6cd2))
+* **t3:** warn when T3 Code is too old to list the Subconscious Claude models ([9745113](https://github.com/subconscious-systems/subconscious/commit/9745113757ed6446b59a25f60cecc4adb64fa815))
+
+
+### Bug fixes
+
+* **claude:** merge the gateway pin into a --settings value of the user's own ([8176be5](https://github.com/subconscious-systems/subconscious/commit/8176be57397124410fad2c0d13ef18ae08f8e478))
+* **cli:** drop subc t3 install --dry-run from the main help ([9117069](https://github.com/subconscious-systems/subconscious/commit/91170691856e450ae392451edd20a7a894dbf660))
+* **t3:** keep every Claude provider switch, and the --settings env, from steering the launch ([0fd0fe3](https://github.com/subconscious-systems/subconscious/commit/0fd0fe3aee6b741118fdb2b152193c47f6d92b98))
+* **t3:** keep exported bash functions out of the agent env ([ead9b86](https://github.com/subconscious-systems/subconscious/commit/ead9b86b6398d370bd0eadcbd60e63c6af65db21))
+* **t3:** keep secret profile lines out of the agent env ([395fa7e](https://github.com/subconscious-systems/subconscious/commit/395fa7e4476c9791eae659a0f9d2de656d5f62f3))
+* **t3:** keep subc_* names out of the launch plan ([61e58a7](https://github.com/subconscious-systems/subconscious/commit/61e58a7bee3d0c40353c3a144819815d4f69153a))
+* **t3:** refuse a Claude subcommand anywhere before -- ([a2a8e99](https://github.com/subconscious-systems/subconscious/commit/a2a8e99b3d740cf429adf4452502a16c02e9c655))
+* **t3:** refuse Claude subcommands that carry a protocol flag ([91b55a1](https://github.com/subconscious-systems/subconscious/commit/91b55a10e0f3fc137404768ea002ff4f4c1814cc))
+* **t3:** strip two more Claude env names that can steer the launch ([cf3e7b4](https://github.com/subconscious-systems/subconscious/commit/cf3e7b4f790c596b66f4b749fa99969fe6ccd3f9))
+
+## [8.2.1](https://github.com/subconscious-systems/subconscious/compare/v8.2.0...v8.2.1) (2026-11-24)
+
+
+### Bug fixes
+
+* **codex:** look for old hooks in CODEX_HOME too ([00d76d9](https://github.com/subconscious-systems/subconscious/commit/00d76d90d894634a0a8a20e7bc8bb6c03cc6e8ab))
+* **opencode:** send x-subconscious-client again ([562fda9](https://github.com/subconscious-systems/subconscious/commit/562fda9bb9ada5acf543f87a2d77d2197cb513e0))
+* **t3:** stop installing Codex hooks and remove the ones older versions left ([2f068c0](https://github.com/subconscious-systems/subconscious/commit/2f068c05865bef0b570bc23e314d89d4a71b94cc))
+
+## [8.2.0](https://github.com/subconscious-systems/subconscious/compare/v8.1.0...v8.2.0) (2026-11-23)
+
+
+### Features
+
+* **codex:** add a protocol launch mode and a launch marker for hooks ([0d8c364](https://github.com/subconscious-systems/subconscious/commit/0d8c36457ce5722650e10ee866ef25b9752ae800))
+* **t3:** add subc t3 to run Codex in T3 Code on Subconscious ([b03b593](https://github.com/subconscious-systems/subconscious/commit/b03b593dd6bc77250fed9cdbd3b1a22754c7dd52))
+* **t3:** add subc t3 to run Codex in T3 Code on Subconscious ([2bdd4e9](https://github.com/subconscious-systems/subconscious/commit/2bdd4e986b4fef13d569bb5ec37f87e744edcdd3))
+
+
+### Bug fixes
+
+* **codex:** keep hook logs and the fallback env file in CODEX_HOME ([374ac77](https://github.com/subconscious-systems/subconscious/commit/374ac7793abd89bde1f945daba88f018fd2f2e60))
+* **codex:** keep hooks.json unchanged when only the hook script is new ([96a6158](https://github.com/subconscious-systems/subconscious/commit/96a6158ee1dd60ad1397d570571784d5e88ef7ca))
+* **codex:** keep the API key out of argv and repair stale hook paths ([a88efca](https://github.com/subconscious-systems/subconscious/commit/a88efcae2cda6d918995aae7eada68e7a4cdee6e))
+* **t3:** flag stale hook entries and isolate the env after a failed restart ([73810be](https://github.com/subconscious-systems/subconscious/commit/73810be835dc7d2114bb541f08ea4d40e457a245))
+* **t3:** keep the Codex version check off ~/.codex ([99c5e34](https://github.com/subconscious-systems/subconscious/commit/99c5e3423387bc08a1c36918bd117f6e8ceccab3))
+* **t3:** match the launcher through ~ and symlinks in T3 settings ([5288c7f](https://github.com/subconscious-systems/subconscious/commit/5288c7fe75e9e560c50abc86923b98fe749f97ef))
+* **t3:** report the real hook env mode and what a failed step leaves ([fbb81e2](https://github.com/subconscious-systems/subconscious/commit/fbb81e21531a28502996769d8960536eac58657b))
+* **t3:** take Codex tuning only from the profile and drop CODEX_API_KEY ([febd0eb](https://github.com/subconscious-systems/subconscious/commit/febd0eb3877d8399e92a7a7b396d946e56ebd80a))
+* **t3:** use ~/.codex as the provider's Codex home ([fe7e013](https://github.com/subconscious-systems/subconscious/commit/fe7e0130cdfe73253dcaeb93e41fe01af0d7d9d8))
+
+## [8.1.0](https://github.com/subconscious-systems/subconscious/compare/v8.0.2...v8.1.0) (2026-11-16)
+
+
+### Features
+
+* API key security v2 (Keychain login storage, per-machine keys) ([#178](https://github.com/subconscious-systems/subconscious/issues/178)) ([c4ca2a8](https://github.com/subconscious-systems/subconscious/commit/c4ca2a8298ef90ae9ea52550e4e1986ec4c9a220))
+
+## [8.0.2](https://github.com/subconscious-systems/subconscious/compare/v8.0.1...v8.0.2) (2026-11-05)
+
+
+### Bug fixes
+
+* drop Claude Code's mutating attribution header on gateway launches ([#179](https://github.com/subconscious-systems/subconscious/issues/179)) ([b39b9c8](https://github.com/subconscious-systems/subconscious/commit/b39b9c85115cae618e74a9f33e3c301a624add08))
+
+## [8.0.1](https://github.com/subconscious-systems/subconscious/compare/v8.0.0...v8.0.1) (2026-11-03)
+
+
+### Bug fixes
+
+* **opencode:** launch on a private server and load a v2 plugin ([a834183](https://github.com/subconscious-systems/subconscious/commit/a8341834e4400cd9c47545585d7b4e71a44781a3))
+
+## [8.0.0](https://github.com/subconscious-systems/subconscious/compare/v7.0.0...v8.0.0) (2026-10-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* against gateways older than the SUBCON-886 catalog, the CLI now shows the unfiltered public list instead of the key-scoped /v1/models/available listing.
+
+### Features
+
+* drive agent capabilities from catalog metadata when present ([ab0149f](https://github.com/subconscious-systems/subconscious/commit/ab0149f54f80ea8c4915f0eaade11bc87dec523c))
+* drop /v1/models/available from the discovery chain ([5b34225](https://github.com/subconscious-systems/subconscious/commit/5b342252b76fd74eb6cbf075b9100552cef692a1))
+* prefer the canonical /v1/models catalog and honor model lifecycle ([569d0a9](https://github.com/subconscious-systems/subconscious/commit/569d0a9e55593a479542f04eb855d511a5cbb71c))
+* **usage:** show invoiced orgs their spend window, not a wallet ([8020a78](https://github.com/subconscious-systems/subconscious/commit/8020a781a93d2d24a697314bca3ceec0c372b813))
+
+## [7.0.0](https://github.com/subconscious-systems/subconscious/compare/v6.3.1...v7.0.0) (2026-10-27)
+
+
+### ⚠ BREAKING CHANGES
+
+* **claude:** remove all 6.3 isolated-config remnants
+* **claude:** --no-isolate is no longer accepted by subc claude, and CLAUDE_CODE_ISOLATE has no effect; scripts still passing --no-isolate now fail fast at the claude argv.
+* **claude:** subc claude sessions now share ~/.claude (or the user's CLAUDE_CONFIG_DIR) directly, so a /model pick inside a subc session changes the user's Claude default, as it does in plain claude. The isolated config dir is never created again.
+
+### Features
+
+* **claude:** drop config-dir isolation and run sessions on the user's own Claude config ([a275685](https://github.com/subconscious-systems/subconscious/commit/a275685f2804b084091b8ac78303694b8235bf27))
+* **claude:** remove all 6.3 isolated-config remnants ([238c3c8](https://github.com/subconscious-systems/subconscious/commit/238c3c81e80aa78d71ae5ec7225d7d2dc8712281))
+* **claude:** remove the retired isolation surface, --no-isolate and CLAUDE_CODE_ISOLATE ([aaea5b9](https://github.com/subconscious-systems/subconscious/commit/aaea5b954edb5d3fd36580a288dbc0d7cf157950))
+
+
+### Bug fixes
+
+* **auth:** surface network causes and honor proxy env vars in login ([#152](https://github.com/subconscious-systems/subconscious/issues/152)) ([72ab64f](https://github.com/subconscious-systems/subconscious/commit/72ab64ffe6d6793044c41e88cc1c4a39d433e65c))
+
+## [6.3.1](https://github.com/subconscious-systems/subconscious/compare/v6.3.0...v6.3.1) (2026-10-26)
+
+
+### Bug fixes
+
+* **claude:** move an old subc Claude config folder aside instead of refusing to launch ([#165](https://github.com/subconscious-systems/subconscious/issues/165)) ([5128d0b](https://github.com/subconscious-systems/subconscious/commit/5128d0bcba0fdeb6dfa6248a1d3097bfb6f121da))
+
+## [6.3.0](https://github.com/subconscious-systems/subconscious/compare/v6.2.1...v6.3.0) (2026-10-26)
+
+
+### Features
+
+* remove Cursor IDE support from subc (SUBCON-845) ([#160](https://github.com/subconscious-systems/subconscious/issues/160)) ([2ece98f](https://github.com/subconscious-systems/subconscious/commit/2ece98f314b3ffe478a6712db095f50478967f97))
+
 ## [6.2.1](https://github.com/subconscious-systems/subconscious/compare/v6.2.0...v6.2.1) (2026-10-06)
 
 

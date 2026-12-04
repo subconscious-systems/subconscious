@@ -286,7 +286,7 @@ test('native child status is preserved and signal listeners are removed', async 
   assert.equal(process.listenerCount('SIGINT'), before);
 });
 
-test('Windows Claude launch retains model, subagent, telemetry and picker settings', async () => {
+test('Windows Claude launch retains model, subagent and picker settings', async () => {
   const launch = await windowsLaunch(
     'claude-code',
     [
@@ -320,10 +320,7 @@ test('Windows Claude launch retains model, subagent, telemetry and picker settin
   assert.equal(launch.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, '750000');
   assert.equal(launch.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, '2500000');
   assert.equal(launch.env.ENABLE_CLAUDEAI_MCP_SERVERS, 'false');
-  assert.equal(
-    launch.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT,
-    'https://gateway.example/v1/logs',
-  );
+  assert.equal(launch.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT, undefined);
   const equals = await windowsLaunch(
     'claude-code',
     [
@@ -435,7 +432,7 @@ for (const selectedVision of [true, false])
     for (const [id, model] of Object.entries(
       ocConfig.provider.subconscious.models,
     )) {
-      assert.equal(model.attachment, id === visionModel ? true : undefined, id);
+      assert.equal('attachment' in model, false, id);
       assert.deepEqual(
         model.modalities,
         id === visionModel
@@ -588,7 +585,7 @@ test('DeepSeek overlay is ephemeral, has no API key, and supports headless argv'
   assert.deepEqual(await fs.readdir(root), []);
 });
 
-for (const client of ['codex', 'cursor', 'copilot'])
+for (const client of ['codex', 'copilot'])
   test(`${client} hooks merge idempotently and remove only owned entries`, () => {
     const custom = {
       matcher: 'keep',
@@ -606,6 +603,13 @@ for (const client of ['codex', 'cursor', 'copilot'])
     );
     const merged = mergeHooks(original, client, command);
     assert.deepEqual(mergeHooks(merged, client, command), merged);
+    assert.deepEqual(
+      Object.keys(merged.hooks),
+      client === 'copilot'
+        ? ['PreCompact', 'UserPromptSubmit']
+        : ['PreCompact'],
+    );
+    assert.equal(merged.hooks.PreCompact.length, 1);
     const removed = mergeHooks(merged, client, null);
     assert.deepEqual(removed.hooks.PreCompact, [
       { ...custom, hooks: [custom.hooks[0]] },
@@ -636,7 +640,7 @@ test('malformed hook configuration is rejected without overwriting any file', as
   assert.equal(await fs.readFile(file, 'utf8'), '{ malformed');
 });
 
-for (const client of ['codex', 'cursor', 'copilot', 'pi'])
+for (const client of ['codex', 'copilot', 'pi'])
   test(`${client} Windows setup survives install/status/reinstall/uninstall`, async (t) => {
     const home = await temporary(t);
     const appData = path.join(home, 'AppData', 'Roaming');
@@ -674,7 +678,10 @@ for (const client of ['codex', 'cursor', 'copilot', 'pi'])
         },
       },
     );
-    assert.match(status, /installed/);
+    if (client === 'codex') {
+      assert.match(status, /no Subconscious hooks/);
+      await assert.rejects(fs.access(path.join(home, '.codex')));
+    } else assert.match(status, /installed/);
     if (client === 'copilot') {
       const providers = JSON.parse(await fs.readFile(providerFile, 'utf8'));
       assert.equal(providers.length, 2);
@@ -700,6 +707,97 @@ for (const client of ['codex', 'cursor', 'copilot', 'pi'])
         extra: true,
         providers: { existing: { apiKey: 'keep' } },
       });
+  });
+
+// The PowerShell command an older version registered for Codex or Copilot.
+const oldHook = (client, home) =>
+  windowsHookCommand(
+    client,
+    path.join(home, `.${client}`, 'hooks', 'subconscious-hook.cjs'),
+    path.join(home, `.${client}`, 'subconscious-windows.json'),
+  );
+
+for (const action of ['install', 'uninstall'])
+  test(`Windows Codex ${action} removes old Subconscious hooks and keeps the user's`, async (t) => {
+    const home = await temporary(t);
+    const dir = path.join(home, '.codex');
+    const user = {
+      PreCompact: [{ hooks: [{ type: 'command', command: 'mine.exe' }] }],
+    };
+    const ours = {
+      hooks: [{ type: 'command', command: oldHook('codex', home) }],
+    };
+    await writeJson(path.join(dir, 'hooks.json'), {
+      hooks: { PreCompact: [...user.PreCompact, ours], PostCompact: [ours] },
+    });
+    await writeJson(path.join(dir, 'subconscious-windows.json'), {});
+    await fs.mkdir(path.join(dir, 'hooks'), { recursive: true });
+    await fs.writeFile(path.join(dir, 'hooks', 'subconscious-hook.cjs'), '');
+    await windowsSetup('codex', action, [], env, { home, log: quiet });
+    assert.deepEqual(
+      JSON.parse(await fs.readFile(path.join(dir, 'hooks.json'), 'utf8')),
+      { hooks: user },
+    );
+    assert.deepEqual((await fs.readdir(dir)).sort(), ['hooks', 'hooks.json']);
+    assert.deepEqual(await fs.readdir(path.join(dir, 'hooks')), []);
+  });
+
+test('Windows Copilot install over an old install drops PreCompact and its markers', async (t) => {
+  const home = await temporary(t);
+  const appData = path.join(home, 'AppData', 'Roaming');
+  const dir = path.join(home, '.copilot');
+  const command = oldHook('copilot', home);
+  const mine = { type: 'command', command: 'mine.exe' };
+  await writeJson(path.join(dir, 'hooks', 'subconscious-hooks.json'), {
+    hooks: {
+      UserPromptSubmit: [{ type: 'command', command }],
+      PreCompact: [{ type: 'command', command }, mine],
+    },
+  });
+  await fs.mkdir(path.join(dir, 'subconscious-compact-pending'));
+  await fs.writeFile(path.join(dir, 'subconscious-compact-pending', 'x'), '');
+  await windowsSetup(
+    'copilot',
+    'install',
+    [],
+    { ...env, APPDATA: appData },
+    { home, log: quiet },
+  );
+  const { hooks } = JSON.parse(
+    await fs.readFile(
+      path.join(dir, 'hooks', 'subconscious-hooks.json'),
+      'utf8',
+    ),
+  );
+  assert.deepEqual(hooks.PreCompact, [mine]);
+  assert.equal(hooks.UserPromptSubmit.length, 1);
+  await assert.rejects(
+    fs.access(path.join(dir, 'subconscious-compact-pending')),
+  );
+});
+
+for (const action of ['install', 'uninstall'])
+  test(`Windows Pi ${action} removes the old compaction extension and config`, async (t) => {
+    const home = await temporary(t);
+    const dir = path.join(home, '.pi', 'agent');
+    await fs.mkdir(path.join(dir, 'extensions'), { recursive: true });
+    await fs.writeFile(
+      path.join(dir, 'extensions', 'subconscious-compaction.ts'),
+      '',
+    );
+    await fs.writeFile(path.join(dir, 'extensions', 'mine.ts'), '');
+    await writeJson(path.join(dir, 'subconscious-windows.json'), {});
+    await windowsSetup('pi', action, [], env, { home, log: quiet });
+    assert.deepEqual(
+      (await fs.readdir(dir)).sort(),
+      action === 'install' ? ['extensions', 'models.json'] : ['extensions'],
+    );
+    assert.deepEqual(
+      (await fs.readdir(path.join(dir, 'extensions'))).sort(),
+      action === 'install'
+        ? ['mine.ts', 'subconscious-image-window']
+        : ['mine.ts'],
+    );
   });
 
 test('Copilot uses Roaming AppData and validates app and token options before writing', async (t) => {
@@ -775,7 +873,7 @@ test('legacy cleanup is auth-free and preserves unrelated OpenCode providers and
   );
 });
 
-test('Windows hooks report prompt and compaction events without Bash, jq or curl', async (t) => {
+test('the Windows hook reports only Copilot prompts, without Bash, jq or curl', async (t) => {
   const home = await temporary(t);
   const requests = [];
   const base = await gateway(t, (req, res) => {
@@ -801,71 +899,39 @@ test('Windows hooks report prompt and compaction events without Bash, jq or curl
     assert.equal(result.stderr, '');
     return JSON.parse(result.stdout);
   };
+  // An old Codex hooks.json can still name this script until it is cleaned up.
   assert.deepEqual(
-    await emit('cursor', {
-      hook_event_name: 'beforeSubmitPrompt',
-      conversation_id: 'c1',
-      prompt: 'hello & %PATH%',
-      workspace_roots: ['C:\\My Projects\\project'],
-    }),
-    { continue: true, permission: 'allow' },
-  );
-  assert.deepEqual(
-    await emit('cursor', {
-      hook_event_name: 'preCompact',
-      conversation_id: 'c1',
-      generation_id: 'g1',
-      context_tokens: 500,
-      is_first_compaction: true,
-    }),
+    await emit('codex', { hook_event_name: 'PreCompact', session_id: 'c2' }),
     {},
   );
-  await emit('codex', {
-    hook_event_name: 'PreCompact',
-    session_id: 'c2',
-    turn_id: 't1',
-    trigger: 'auto',
-  });
-  await emit('codex', {
-    hook_event_name: 'PostCompact',
-    session_id: 'c2',
-    turn_id: 't1',
-  });
-  await emit('copilot', {
-    hook_event_name: 'PreCompact',
-    session_id: '../../unsafe?session',
-  });
+  assert.deepEqual(
+    await emit('copilot', { hook_event_name: 'PreCompact', session_id: 's' }),
+    { continue: true },
+  );
   assert.deepEqual(
     await emit('copilot', {
       hook_event_name: 'UserPromptSubmit',
       session_id: '../../unsafe?session',
       prompt: 'next',
-      cwd: 'C:\\Project',
+      cwd: 'C:\\My Projects\\Project',
     }),
     { continue: true },
   );
   assert.deepEqual(
-    requests.map((r) => r.body.phase || r.body.event),
+    requests.map((r) => r.body),
     [
-      'conversation_ensure',
-      'point',
-      'start',
-      'end',
-      'start',
-      'conversation_ensure',
-      'end',
+      {
+        event: 'conversation_ensure',
+        conversation_id: '../../unsafe?session',
+        hook_event_name: 'UserPromptSubmit',
+        prompt: 'next',
+        workspace: 'Project',
+      },
     ],
   );
-  assert.equal(requests[0].body.workspace, 'project');
-  assert.equal(requests[1].body.dedupe_key, 'c1:g1:true');
-  assert.equal(requests[2].headers['x-subconscious-client'], 'codex');
-  assert.ok(
-    requests.every((r) => r.headers.authorization === 'Bearer sk-test'),
-  );
-  assert.deepEqual(
-    await fs.readdir(path.join(home, 'subconscious-compact-pending')),
-    [],
-  );
+  assert.equal(requests[0].headers['x-subconscious-client'], 'copilot');
+  assert.equal(requests[0].headers.authorization, 'Bearer sk-test');
+  assert.deepEqual(await fs.readdir(home), ['config.json']);
 });
 
 test('hooks fail open for malformed input, missing credentials, and offline gateways', async (t) => {
@@ -873,15 +939,12 @@ test('hooks fail open for malformed input, missing credentials, and offline gate
   const config = path.join(home, 'config.json');
   const missing = await child(
     process.execPath,
-    [hook, 'cursor', config],
+    [hook, 'copilot', config],
     {},
     'not JSON',
   );
   assert.equal(missing.code, 0);
-  assert.deepEqual(JSON.parse(missing.stdout), {
-    continue: true,
-    permission: 'allow',
-  });
+  assert.deepEqual(JSON.parse(missing.stdout), { continue: true });
   await writeJson(config, {
     gatewayUrl: 'http://127.0.0.1:1',
     apiKey: 'sk-secret',
@@ -909,12 +972,12 @@ test('hook gateway timeouts are bounded and permissive', async (t) => {
   const started = Date.now();
   const result = await child(
     process.execPath,
-    [hook, 'codex', config],
+    [hook, 'copilot', config],
     {},
-    '{"hook_event_name":"PreCompact","session_id":"s"}',
+    '{"hook_event_name":"UserPromptSubmit","session_id":"s","prompt":"p"}',
   );
   assert.equal(result.code, 0);
-  assert.deepEqual(JSON.parse(result.stdout), {});
+  assert.deepEqual(JSON.parse(result.stdout), { continue: true });
   assert.ok(Date.now() - started < 5000);
 });
 
@@ -945,14 +1008,11 @@ test('Windows host: real npm/npx shims and PowerShell hook argv run natively', {
   const config = path.join(dir, 'config.json');
   await fs.copyFile(hook, script);
   await writeJson(config, {});
-  const command = windowsHookCommand('cursor', script, config);
+  const command = windowsHookCommand('copilot', script, config);
   const [program, ...args] = command.split(' ');
   const result = await child(program, args, {}, '{}');
   assert.equal(result.code, 0, result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout), {
-    continue: true,
-    permission: 'allow',
-  });
+  assert.deepEqual(JSON.parse(result.stdout), { continue: true });
 });
 
 test('Windows host: CLI routes every agent with a Bash-free PATH and preserves exit codes', {
@@ -1013,7 +1073,7 @@ test('Windows host: CLI routes every agent with a Bash-free PATH and preserves e
     assert.doesNotMatch(result.stderr, /require.*bash/i);
     assert.doesNotMatch(result.stdout, /SERVICE_CONTROL_MUST_NOT_RUN/);
   }
-  for (const name of ['cursor', 'copilot', 'pi', 'codex']) {
+  for (const name of ['copilot', 'pi', 'codex']) {
     const result = await child(process.execPath, [cli, name, 'install'], {
       env: environment,
     });
@@ -1025,7 +1085,6 @@ test('Windows host: CLI routes every agent with a Bash-free PATH and preserves e
     ['config', 'list'],
     ['whoami'],
     ['codex', 'status'],
-    ['cursor', 'uninstall'],
     ['copilot', 'uninstall'],
     ['pi', 'uninstall'],
   ]) {
@@ -1043,8 +1102,11 @@ test('Windows OpenCode launch loads the image window plugin', async () => {
     MODEL: 'subconscious/deepseek-v4.1-flash-marathon',
   });
   const config = JSON.parse(env.OPENCODE_CONFIG_CONTENT);
-  assert.equal(config.plugin.length, 1);
-  await fs.access(config.plugin[0]);
+  assert.equal(config.plugins.length, 1);
+  // OpenCode 2.x loads plugins from directories and skips single files.
+  const stat = await fs.stat(config.plugins[0]);
+  assert.ok(stat.isDirectory());
+  await fs.access(path.join(config.plugins[0], 'server.ts'));
 });
 
 test('runWindows writes input to the child stdin and mirrors its exit code', async (t) => {
@@ -1133,4 +1195,63 @@ test('Windows agents other than Claude get the gateway and key as SUBCONSCIOUS_*
   }
   const claude = await windowsLaunch('claude-code', [], env);
   assert.equal(claude.env.SUBCONSCIOUS_GATEWAY_URL, undefined);
+});
+
+test('Windows Claude launch writes nothing to disk', async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'subc-win-write-'));
+  try {
+    await fs.mkdir(path.join(home, '.claude'), { recursive: true });
+    const spec = await windowsLaunch('claude-code', [], {
+      ...env,
+      SUBC_CONFIG_DIR: path.join(home, '.claude'),
+    });
+    let ran = false;
+    const code = await executeWindowsLaunch(spec, async () => {
+      ran = true;
+      return 0;
+    });
+    assert.equal(code, 0);
+    assert.equal(ran, true);
+    assert.deepEqual(
+      await fs.readdir(path.join(home, '.claude')),
+      [],
+      'a launch inside a user dir must not add anything to it',
+    );
+  } finally {
+    await fs.rm(home, { recursive: true, force: true });
+  }
+});
+
+test('Windows Claude launch leaves the config folder up to the user', async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'subc-win-claude-'));
+  try {
+    await fs.mkdir(path.join(home, '.claude', 'skills'), { recursive: true });
+    const subcConfig = path.join(home, '.subconscious');
+    const spec = await windowsLaunch('claude-code', [], {
+      ...env,
+      SUBC_CONFIG_DIR: subcConfig,
+    });
+    assert.equal(
+      spec.env.CLAUDE_CONFIG_DIR,
+      undefined,
+      'subc must not point Claude Code at a config dir of its own',
+    );
+    const own = await windowsLaunch('claude-code', [], {
+      ...env,
+      SUBC_CONFIG_DIR: subcConfig,
+      CLAUDE_CONFIG_DIR: path.join(home, 'claude-personal'),
+    });
+    assert.equal(
+      own.env.CLAUDE_CONFIG_DIR,
+      path.join(home, 'claude-personal'),
+      'a user-set CLAUDE_CONFIG_DIR passes through verbatim',
+    );
+    assert.equal(await executeWindowsLaunch(spec, async () => 0), 0);
+    await assert.rejects(
+      fs.access(path.join(subcConfig, 'claude-code')),
+      'planning and running must not create an isolated dir',
+    );
+  } finally {
+    await fs.rm(home, { recursive: true, force: true });
+  }
 });

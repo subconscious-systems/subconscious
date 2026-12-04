@@ -359,3 +359,43 @@ test('a stuck opencode cannot block session discovery or the event loop', {
     await fs.rm(binDir, { recursive: true, force: true });
   }
 });
+
+async function homeWithClaudeSession(configName, sessionId) {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'subc-sessions-home-'));
+  const project = path.join(home, configName, 'projects', '-work-app');
+  await fs.mkdir(project, { recursive: true });
+  await fs.writeFile(path.join(home, configName, 'settings.json'), '{}');
+  await fs.writeFile(
+    path.join(project, `${sessionId}.jsonl`),
+    JSON.stringify({
+      type: 'user',
+      cwd: '/work/app',
+      sessionId,
+      message: { role: 'user', content: 'Ship it' },
+    }),
+  );
+  return home;
+}
+
+test('Claude sessions come from the folder plain claude uses', async (t) => {
+  const home = await homeWithClaudeSession('.claude-personal', 'personal-id');
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const noOpenCode = () => ({ status: 1, stdout: '' });
+  const keys = async (env) =>
+    (await discoverSessions({ home, env, execute: noOpenCode, max: 20 })).map(
+      (session) => session.key,
+    );
+
+  const personal = path.join(home, '.claude-personal');
+  assert.deepEqual(await keys({ CLAUDE_CONFIG_DIR: personal }), [
+    'claude:personal-id',
+  ]);
+  // subc no longer swaps CLAUDE_CONFIG_DIR, so the 6.3-era source override is
+  // ignored: sessions come from wherever plain claude keeps them.
+  assert.deepEqual(
+    await keys({ SUBC_CLAUDE_CONFIG_SOURCE: personal }),
+    [],
+    'the retired 6.3 source override is ignored',
+  );
+  assert.deepEqual(await keys({}), [], 'no CLAUDE_CONFIG_DIR reads ~/.claude');
+});
