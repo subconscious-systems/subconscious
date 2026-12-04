@@ -14,7 +14,7 @@ import { modelIds, positiveInteger } from '../launch-values.js';
 import { modelSupportsVision } from '../model-capabilities.js';
 import { defaults, origin, value, writeJson } from './common.js';
 
-const PLANNED = new Set(['claude-code', 'subconscious-code', 'pi', 'opencode']);
+const PLANNED = new Set(['claude-code', 'pi', 'opencode']);
 
 // Windows trims a configured gateway to its origin and gives every agent but
 // Claude the gateway and key as SUBCONSCIOUS_*. Claude has always been given
@@ -56,10 +56,11 @@ function claudeLaunch(agent, argv, env) {
 }
 
 function plannedLaunch(agent, argv, env) {
-  const plan =
-    agent.id === 'claude-code'
-      ? claudeLaunch(agent, argv, env)
-      : launchPlan(agent, { env, args: argv });
+  if (agent.id !== 'claude-code') {
+    const plan = launchPlan(agent, { env, args: argv });
+    return { command: plan.argv[0], args: plan.argv.slice(1), env: plan.env };
+  }
+  const plan = claudeLaunch(agent, argv, env);
   return { command: plan.argv[0], args: plan.argv.slice(1), env: plan.env };
 }
 
