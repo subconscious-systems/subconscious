@@ -12,6 +12,7 @@
       "linux": "npm i -g {package}",
       "win32": "npm i -g {package}"
     },
+    "url": "https://opencode.ai/docs",
     "method": "npm",
     "package": "opencode-ai",
     "version": null,
@@ -22,12 +23,13 @@
   },
   "runbook": {
     "mode": "launch",
+    "script": "run.sh",
     "setup_script": "install.sh",
     "setup_actions": ["status", "uninstall"]
   },
   "help": {
     "usage": "subc [-p NAME] opencode [help|status|uninstall] [OpenCode arguments...]",
-    "behavior": "Launches OpenCode with an ephemeral provider containing every Subconscious model. Persistent files are leftover-only: subc opencode uninstall.",
+    "behavior": "Launches OpenCode on a private per-launch server with an ephemeral provider containing every Subconscious model. Persistent files are leftover-only: subc opencode uninstall.",
     "options": [
       ["help", "Show this help"],
       ["status", "Inspect leftover OpenCode Subconscious config"],
@@ -39,11 +41,14 @@
     ],
     "args": ["ARGS...", "Pass arguments directly to OpenCode"]
   },
-  "sessions": { "key": "opencode", "portable": true },
+  "sessions": {
+    "key": "opencode",
+    "portable": true
+  },
   "prerequisites": [],
   "launch": {
     "argv": ["opencode", "{args}"],
-    "headless_argv": ["opencode", "run", "{args}"],
+    "headless_argv": ["opencode", "run", "--standalone", "{args}"],
     "headless_stdin": "{prompt}",
     "headless_platforms": ["darwin", "linux"],
     "resume": ["--session", "{sessionId}"],
@@ -52,9 +57,9 @@
   },
   "inputs": [
     {
-      "name": "OPENCODE_API_KEY",
+      "name": "SUBC_OPENCODE_API_KEY",
       "label": "OpenCode API key",
-      "description": "OpenCode-specific credential override; blank uses API_KEY.",
+      "description": "Subconscious key for OpenCode only; blank uses API_KEY. It is not OPENCODE_API_KEY, which OpenCode uses for its own opencode.ai key.",
       "type": "secret"
     },
     {
@@ -83,12 +88,24 @@
     {
       "name": "SUBCONSCIOUS_GATEWAY_URL",
       "value": "{baseUrl}",
-      "description": "Gateway origin for the compaction plugin, when one is installed."
+      "description": "Gateway origin. No subc-installed file reads it; it matches the launch env of the other agents."
     },
     {
       "name": "OPENCODE_CONFIG_CONTENT",
       "value": "{opencodeConfig}",
       "description": "Whole OpenCode config for this launch; see the config entry. Nothing is written to disk."
+    },
+    {
+      "name": "SUBC_OPENCODE_API_KEY",
+      "value": "",
+      "optional": true,
+      "description": "Never exported: OpenCode reads the key from SUBCONSCIOUS_API_KEY. Keep this entry and the next one last, because the {apiKey} entries above read the key first."
+    },
+    {
+      "name": "OPENCODE_API_KEY",
+      "value": "",
+      "optional": true,
+      "description": "Never exported. OpenCode sends this variable to opencode.ai as the key for its own models."
     }
   ],
   "config": [
@@ -97,7 +114,7 @@
       "name": "OPENCODE_CONFIG_CONTENT",
       "lifetime": "launch",
       "value": "{opencodeConfig}",
-      "description": "Provider, models, limits and image-window plugin, built for every catalog model."
+      "description": "Provider, models, limits, and the Subconscious image window plugin, built for every catalog model. It reaches a private server, never a shared background service, so run.sh launches standalone."
     },
     {
       "kind": "file",

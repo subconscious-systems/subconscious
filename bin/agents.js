@@ -36,6 +36,7 @@ import {
   PUBLIC_CATALOG_FALLBACK_MESSAGE,
   resolveModelCatalog,
 } from './models.js';
+import { describeFailure } from './network.js';
 import { isUnsetSetting, resolvedModelSetting } from './profiles.js';
 import { runWindowsAgent } from './windows/agents.js';
 
@@ -147,6 +148,11 @@ function buildContext(apiKey, model, profile) {
     DEFAULTS.baseUrl
   ).replace(/\/+$/, '');
   return { apiKey, model, baseUrl };
+}
+
+/** The gateway a launch with this profile uses, as runbookEnv resolves it. */
+export function launchGatewayUrl(profile) {
+  return buildContext(undefined, undefined, profile).baseUrl;
 }
 
 /**
@@ -283,7 +289,8 @@ export const RUNBOOK_ENV_DESCRIPTION = Object.freeze({
     {
       name: 'SUBCONSCIOUS_MODELS',
       value: '{catalog}',
-      description: 'Newline-separated live model catalog.',
+      description:
+        'Newline-separated model catalog. Set by the caller, it pins the catalog and skips live discovery; otherwise it is the live catalog.',
     },
     {
       name: 'PATH',
@@ -325,6 +332,7 @@ export function runbookEnv(
   profile,
   agent,
   models = PACKAGED_MODELS,
+  entries = [],
 ) {
   const ctx = buildContext(apiKey, model, profile);
   const extraDirs = [binDir, ...candidateBinDirs()].filter(Boolean);
@@ -341,6 +349,7 @@ export function runbookEnv(
       ...(keyName ? { [keyName]: apiKey } : {}),
       MODEL: model,
       SUBCONSCIOUS_MODELS: models.join('\n'),
+      SUBC_MODEL_METADATA: JSON.stringify(entries),
       ...(claude
         ? {
             SUBC_CLAUDE_SETTINGS: JSON.stringify(
@@ -362,6 +371,7 @@ async function resolvedModelsForLaunch(profile, apiKey, selectedModel) {
     apiKey,
     selectedModel,
     fallbackModels: PACKAGED_MODELS,
+    pinnedModels: process.env.SUBCONSCIOUS_MODELS,
   });
   if (catalog.source === 'public' && apiKey) {
     console.error(`  ${c.dim}${PUBLIC_CATALOG_FALLBACK_MESSAGE}${c.reset}\n`);
@@ -369,13 +379,17 @@ async function resolvedModelsForLaunch(profile, apiKey, selectedModel) {
     console.error(
       `  ${c.yellow}Could not fetch the live model catalog; using packaged defaults.${c.reset}`,
     );
-    console.error(`  ${c.dim}${catalog.error.message}${c.reset}\n`);
+    console.error(`  ${c.dim}${describeFailure(catalog.error)}${c.reset}\n`);
   }
   return catalog;
 }
 
 export function selectLaunchModel(requestedModel, modelSource, catalog) {
-  const first = catalog.models[0] || requestedModel || DEFAULTS.model;
+  const first =
+    catalog.defaultModels?.[0] ||
+    catalog.models[0] ||
+    requestedModel ||
+    DEFAULTS.model;
   if (modelSource === 'catalog' || !requestedModel) {
     return first;
   }
@@ -390,7 +404,7 @@ export function selectLaunchModel(requestedModel, modelSource, catalog) {
 async function runRunbookSetup(agent, argv, profile) {
   const script = agent.runbook.setup_script;
   if (isSetupWithoutAuth(argv) || agent.runbook.setup_needs_auth === false) {
-    // Status, uninstall, and Marathon's binary install read no model or
+    // Status and uninstall read no model or
     // agent setting, so an invalid saved one must not block them.
     const lenient = { strict: false };
     const base = { ...(profile?.values || {}), ...process.env };
@@ -424,7 +438,15 @@ async function runRunbookSetup(agent, argv, profile) {
   // Setup scripts read no strict-choice setting; only the model list matters.
   const env = resolveInputs(
     agent,
-    runbookEnv(apiKey, model, undefined, profile, agent, catalog.models),
+    runbookEnv(
+      apiKey,
+      model,
+      undefined,
+      profile,
+      agent,
+      catalog.defaultModels,
+      catalog.entries,
+    ),
     {},
     { strict: false },
   );
@@ -521,9 +543,8 @@ async function launchAgent(agent, argv, profile, headless) {
   const apiKey = await requireApiKey(profile, agent);
   if (!apiKey) return 1;
 
-  const mayPrompt = !headless;
-  const binDir = await ensureInstalled(agent, { mayPrompt });
-  await ensureMinimumVersion(agent, binDir, { mayPrompt });
+  const binDir = await ensureInstalled(agent);
+  await ensureMinimumVersion(agent, binDir, { mayPrompt: !headless });
   const catalog = await resolvedModelsForLaunch(
     profile,
     apiKey,
@@ -540,7 +561,15 @@ async function launchAgent(agent, argv, profile, headless) {
   (headless ? console.error : console.log)(
     `  ${c.dim}Launching ${c.reset}${c.bold}${agent.name}${c.reset} ${c.dim}on Subconscious ${c.reset}${c.dim}(${model})${c.reset}\n`,
   );
-  const env = runbookEnv(apiKey, model, binDir, profile, agent, catalog.models);
+  const env = runbookEnv(
+    apiKey,
+    model,
+    binDir,
+    profile,
+    agent,
+    catalog.defaultModels,
+    catalog.entries,
+  );
   // The headless endpoint is the one endpoint for every harness, Claude too.
   const launchEnv = headless ? { ...env, CLAUDE_GATEWAY_URL: '' } : env;
   const plan = launchPlan(agent, { env: launchEnv, ...headlessParts(rest) });
