@@ -1,10 +1,15 @@
 import { fileURLToPath } from 'node:url';
 import { modelIds, positiveInteger } from './launch-values.js';
-import { modelSupportsVision } from './model-capabilities.js';
+import {
+  catalogEntriesFromMetadata,
+  modelSupportsVision,
+} from './model-capabilities.js';
 
 export const OPENCODE_PROVIDER_ID = 'subconscious';
-const OPENCODE_IMAGE_WINDOW_PLUGIN = fileURLToPath(
-  new URL('./runbook/opencode/subconscious-image-window.ts', import.meta.url),
+// A directory: OpenCode 2.x loads plugins from directories by path and skips
+// single files.
+const OPENCODE_PLUGIN_DIR = fileURLToPath(
+  new URL('./runbook/opencode/plugin', import.meta.url),
 );
 export const OPENCODE_PROVIDER_NAME = 'Subconscious Gateway';
 
@@ -40,19 +45,23 @@ export function opencodeModelDisplayName(modelId) {
   return slug.split(/[-_]/).filter(Boolean).map(formatToken).join(' ');
 }
 
-export function buildOpenCodeModels(modelIds, { context, output }) {
+export function buildOpenCodeModels(
+  modelIds,
+  { context, output, entries = [] },
+) {
+  const entryById = new Map(entries.map((entry) => [entry.id, entry]));
   return Object.fromEntries(
     modelIds.map((id) => [
       id,
       {
         name: opencodeModelDisplayName(id),
         tools: true,
-        limit: { context, output },
-        ...(modelSupportsVision(id)
-          ? {
-              attachment: true,
-              modalities: { input: ['text', 'image'], output: ['text'] },
-            }
+        limit: {
+          context: entryById.get(id)?.limits?.context_length ?? context,
+          output: entryById.get(id)?.limits?.max_output_tokens ?? output,
+        },
+        ...(modelSupportsVision(id, entries)
+          ? { modalities: { input: ['text', 'image'], output: ['text'] } }
           : {}),
       },
     ]),
@@ -65,24 +74,29 @@ export function buildOpenCodeConfig({
   modelIds,
   context,
   output,
+  entries = [],
 }) {
   return {
     $schema: 'https://opencode.ai/config.json',
+    // Only the Subconscious provider: OpenCode would otherwise list its own
+    // opencode.ai models and any local Ollama models next to the catalog.
+    enabled_providers: [OPENCODE_PROVIDER_ID],
     disabled_providers: ['subconscious-cli'],
-    // Trims each request to the newest 30 images before upload.
-    plugin: [OPENCODE_IMAGE_WINDOW_PLUGIN],
+    // Trims each request to the newest images before upload.
+    plugins: [OPENCODE_PLUGIN_DIR],
     provider: {
       [OPENCODE_PROVIDER_ID]: {
         npm: '@ai-sdk/openai-compatible',
         name: OPENCODE_PROVIDER_NAME,
-        whitelist: [...modelIds],
         options: {
           baseURL: `${baseUrl}/v1`,
           apiKey: '{env:SUBCONSCIOUS_API_KEY}',
+          // The gateway labels the conversation's coding agent from this
+          // header. OpenCode sends no other signal that names it.
           headers: { 'x-subconscious-client': 'opencode' },
           modelsDiscovery: { enabled: false },
         },
-        models: buildOpenCodeModels(modelIds, { context, output }),
+        models: buildOpenCodeModels(modelIds, { context, output, entries }),
       },
     },
     model: `${OPENCODE_PROVIDER_ID}/${model}`,
@@ -100,5 +114,6 @@ export function openCodeConfigFromEnv(env) {
       'OPENCODE_CONTEXT_LIMIT',
     ),
     output: positiveInteger(env.OPENCODE_OUTPUT_LIMIT, 'OPENCODE_OUTPUT_LIMIT'),
+    entries: catalogEntriesFromMetadata(env.SUBC_MODEL_METADATA),
   });
 }

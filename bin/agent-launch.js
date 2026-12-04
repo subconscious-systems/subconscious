@@ -116,15 +116,24 @@ export function resolveInputs(
   return resolved;
 }
 
-/** Set each env entry: the first non-empty override, otherwise its value. */
+/**
+ * Set each env entry: the first non-empty override, otherwise its value.
+ * An entry marked `optional` is unset when its value renders empty, so a
+ * template can drop a variable instead of exporting an empty string.
+ */
 export function resolveAgentEnv(agent, env) {
   const resolved = { ...env };
   for (const entry of agent.env) {
     const override = (entry.override || [])
       .map((name) => resolved[name])
       .find(present);
-    resolved[entry.name] =
-      override !== undefined ? override : render(entry.value, agent, resolved);
+    if (override !== undefined) {
+      resolved[entry.name] = override;
+      continue;
+    }
+    const value = render(entry.value, agent, resolved);
+    if (entry.optional && !present(value)) delete resolved[entry.name];
+    else resolved[entry.name] = value;
   }
   return resolved;
 }

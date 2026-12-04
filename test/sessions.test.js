@@ -18,7 +18,7 @@ let roots;
 before(async () => {
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'subc-sessions-test-'));
   roots = Object.fromEntries(
-    ['claude', 'codex', 'pi', 'sc'].map((harness) => [
+    ['claude', 'codex', 'pi'].map((harness) => [
       harness,
       path.join(root, harness),
     ]),
@@ -98,20 +98,6 @@ before(async () => {
       .map(JSON.stringify)
       .join('\n'),
   );
-  await fs.writeFile(
-    path.join(roots.sc, 'session-sc-id.jsonl'),
-    [
-      { id: 'session-sc-id', cwd: '/work/sc', model: 'subconscious/sc' },
-      { type: 'user', content: 'Run the tests' },
-      {
-        type: 'assistant',
-        text: 'Tests pass.',
-        reasoning: 'hidden chain of thought',
-      },
-    ]
-      .map(JSON.stringify)
-      .join('\n'),
-  );
 });
 
 after(async () => {
@@ -158,7 +144,6 @@ test('discovers supported native sessions with stable harness keys', async () =>
       'codex:codex-id',
       'opencode:open-id',
       'pi:pi-id',
-      'sc:sc-id',
     ]),
   );
   const claude = sessions.find((session) => session.harness === 'claude');
@@ -190,12 +175,6 @@ test('builds a bounded text-only handoff without tools or hidden reasoning', asy
     { role: 'user', text: 'Migrate the endpoint' },
     { role: 'assistant', text: 'Endpoint migrated.' },
   ]);
-
-  const sc = sessions.find((session) => session.harness === 'sc');
-  assert.match(
-    buildHandoffPrompt(sc, await readSessionMessages(sc)),
-    /Run the tests/,
-  );
 });
 
 test('maps native resumes and portable launches to each harness CLI', () => {
@@ -214,10 +193,6 @@ test('maps native resumes and portable launches to each harness CLI', () => {
   assert.deepEqual(
     nativeResumeArgs({ harness: 'pi', id: 'abc', sourcePath: '/tmp/pi.jsonl' }),
     ['--session', '/tmp/pi.jsonl'],
-  );
-  assert.deepEqual(
-    nativeResumeArgs({ harness: 'sc', id: 'abc', sourcePath: '/tmp/sc.jsonl' }),
-    ['--resume', '/tmp/sc.jsonl'],
   );
   assert.deepEqual(handoffLaunchArgs('codex', 'context'), ['context']);
   assert.deepEqual(handoffLaunchArgs('opencode', 'context'), [
@@ -278,7 +253,7 @@ test('transcript readers ignore non-object JSONL records without losing messages
     [],
     { type: 'user', content: 'Keep this message' },
   ];
-  for (const harness of ['claude', 'codex', 'pi', 'sc']) {
+  for (const harness of ['claude', 'codex', 'pi']) {
     const sourcePath = path.join(root, `mixed-${harness}.jsonl`);
     const message =
       harness === 'codex'
@@ -300,4 +275,79 @@ test('transcript readers ignore non-object JSONL records without losing messages
       { role: 'user', text: 'Keep this message' },
     ]);
   }
+});
+
+test('a stuck opencode cannot block session discovery or the event loop', {
+  skip: process.platform === 'win32',
+}, async () => {
+  const binDir = await fs.mkdtemp(path.join(os.tmpdir(), 'subc-opencode-'));
+  const fake = path.join(binDir, 'opencode');
+  await fs.writeFile(fake, "#!/bin/sh\ntrap '' TERM\nexec sleep 20\n", {
+    mode: 0o755,
+  });
+  const originalPath = process.env.PATH;
+  process.env.PATH = `${binDir}${path.delimiter}${originalPath}`;
+  const events = [];
+  const timer = setTimeout(() => events.push('timer'), 50);
+  const started = Date.now();
+  try {
+    const sessions = await discoverSessions({
+      roots,
+      commandTimeoutMs: 300,
+    });
+    events.push('discovered');
+    assert.ok(
+      Date.now() - started < 3000,
+      `discovery took ${Date.now() - started}ms`,
+    );
+    assert.deepEqual(events, ['timer', 'discovered']);
+    assert.equal(
+      sessions.some((session) => session.harness === 'opencode'),
+      false,
+    );
+  } finally {
+    clearTimeout(timer);
+    process.env.PATH = originalPath;
+    await fs.rm(binDir, { recursive: true, force: true });
+  }
+});
+
+async function homeWithClaudeSession(configName, sessionId) {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'subc-sessions-home-'));
+  const project = path.join(home, configName, 'projects', '-work-app');
+  await fs.mkdir(project, { recursive: true });
+  await fs.writeFile(path.join(home, configName, 'settings.json'), '{}');
+  await fs.writeFile(
+    path.join(project, `${sessionId}.jsonl`),
+    JSON.stringify({
+      type: 'user',
+      cwd: '/work/app',
+      sessionId,
+      message: { role: 'user', content: 'Ship it' },
+    }),
+  );
+  return home;
+}
+
+test('Claude sessions come from the folder plain claude uses', async (t) => {
+  const home = await homeWithClaudeSession('.claude-personal', 'personal-id');
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const noOpenCode = () => ({ status: 1, stdout: '' });
+  const keys = async (env) =>
+    (await discoverSessions({ home, env, execute: noOpenCode, max: 20 })).map(
+      (session) => session.key,
+    );
+
+  const personal = path.join(home, '.claude-personal');
+  assert.deepEqual(await keys({ CLAUDE_CONFIG_DIR: personal }), [
+    'claude:personal-id',
+  ]);
+  // subc no longer swaps CLAUDE_CONFIG_DIR, so the 6.3-era source override is
+  // ignored: sessions come from wherever plain claude keeps them.
+  assert.deepEqual(
+    await keys({ SUBC_CLAUDE_CONFIG_SOURCE: personal }),
+    [],
+    'the retired 6.3 source override is ignored',
+  );
+  assert.deepEqual(await keys({}), [], 'no CLAUDE_CONFIG_DIR reads ~/.claude');
 });
