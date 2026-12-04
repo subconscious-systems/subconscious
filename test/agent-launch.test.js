@@ -162,9 +162,9 @@ test('a placeholder in a prompt or argument is passed through untouched', () => 
     args: ['{model}'],
     prompt,
   });
-  assert.equal(plan.argv.at(-1), prompt);
+  assert.equal(plan.input, prompt);
   assert.ok(plan.argv.includes('{model}'));
-  assert.equal(plan.stdin, 'ignore');
+  assert.equal(plan.stdin, 'pipe');
 });
 
 test('a stdin agent gets the prompt on stdin, after its template words', () => {
@@ -223,16 +223,8 @@ test('every headless agent runs exactly this argv and stdin', () => {
   ].flatMap((pair) => ['-c', pair]);
   const expected = {
     'claude-code': {
-      argv: [
-        'claude',
-        '--settings',
-        base.SUBC_CLAUDE_SETTINGS,
-        '--x',
-        '-p',
-        '--',
-        'P',
-      ],
-      stdin: 'ignore',
+      argv: ['claude', '--settings', base.SUBC_CLAUDE_SETTINGS, '--x', '-p'],
+      stdin: 'pipe',
     },
     codex: {
       argv: [
