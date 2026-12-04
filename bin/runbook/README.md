@@ -8,13 +8,11 @@ the default gateway, model capabilities, and the settings every agent uses
 
 | Agent | Launch | Setup |
 | --- | --- | --- |
-| `subconscious-code` (Marathon) | binary | `install.sh` (binary installer) |
+| `opencode` | `run.sh` | `install.sh` (leftover status/uninstall) |
 | `claude-code` | binary | `install.sh` (leftover status/uninstall) |
-| `codex` | `run.sh` | `install.sh` (hooks) |
-| `opencode` | binary | `install.sh` (leftover status/uninstall) |
-| `cursor` | none | `install.sh` (hooks) |
-| `copilot` | none | `install.sh` (provider and hooks) |
+| `codex` | `run.sh` | `install.sh` (removes hooks from older versions) |
 | `pi` | `run.sh` | `install.sh` (provider and extensions) |
+| `copilot` | none | `install.sh` (provider and prompt hook) |
 | `deepseek-harness` | `run.sh` | none |
 
 ## What `agent.json` holds and who reads it
@@ -22,7 +20,7 @@ the default gateway, model capabilities, and the settings every agent uses
 | Field | Read by |
 | --- | --- |
 | `id`, `command`, `aliases`, `name`, `description` | routing, `subc help`, the TUI menu |
-| `install` | the installer prompt, `--version` warning (`minimum_version`), Windows installs; `{package}` fills in the commands |
+| `install` | the missing-agent message, agent help, and the upgrade warning (`minimum_version`); `{package}` fills in `commands` |
 | `runbook` | which script launches the agent (none means the binary is run directly) and which setup actions exist |
 | `help` | `subc <agent> help`; flags with a `help` text are added from `inputs` |
 | `sessions`, `launch.resume`, `launch.handoff` | `subc sessions resume` |
@@ -31,6 +29,18 @@ the default gateway, model capabilities, and the settings every agent uses
 | `env` | the env subc gives the agent: the first set `override`, otherwise `value` |
 | `config` | `cli-config` entries become `config_flag NAME=VALUE` (Codex `-c`) when `when` holds; other entries describe files the runbooks write |
 | `capabilities`, `prerequisites` | the harness manifest only |
+
+## Install data is display-only
+
+subc never installs an agent. When an agent's binary is missing, subc prints
+`install.commands` for the current OS and `install.url`, then exits with
+status 127. Windows never shows the Linux command. Rules for `install`, checked
+by `bin/agent-data.js` and `test/agent-install-policy.test.js`:
+
+- `url` is required: an `https://` link to the vendor's official install page.
+- `commands` is `null`, or an object keyed by `darwin`, `linux`, and `win32`.
+- A command is one the user can paste, such as `npm i -g {package}`. It never
+  pipes a downloaded script into a shell.
 
 Values may use `{baseUrl}`, `{baseUrlV1}`, `{apiKey}`, `{model}`, `{prompt}`,
 `{args}`, `{config}`, and `${NAME}` for another input or env entry.
@@ -50,6 +60,14 @@ declares no defaults, flags, or argv of its own.
 
 Setup scripts (`install.sh`) get the same inputs and keep their own
 `install|status|uninstall` command line.
+
+A protocol launch is a Codex launch that a host starts many times to probe
+Codex. `subc t3` (T3 Code) uses it. It sets `SUBC_CODEX_PROTOCOL_LAUNCH=1` and
+`SUBC_CODEX_CATALOG_FILE`. Codex's `run.sh` then skips the cleanup of old
+hooks (`subc t3 install` does it once) and replaces that one catalog file only
+when its content changes. Ordinary
+launches leave both variables unset. T3 Code is a host for Codex, not an
+agent, so it has no agent file here; its code is `bin/t3*.js`.
 
 ## Adding or changing an agent
 

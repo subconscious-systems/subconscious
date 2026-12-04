@@ -33,14 +33,16 @@ test('profile sections stay in sync with every registered CLI agent', () => {
 });
 
 test('agent actions support per-agent install, status, and leftover uninstall', () => {
-  const cursor = agents.resolveAgent('cursor');
   const pi = agents.resolveAgent('pi');
   const claude = agents.resolveAgent('claude');
   const codex = agents.resolveAgent('codex');
-  const sc = agents.resolveAgent('sc');
 
-  const cursorInstall = agents.parseAgentAction(cursor, ['install']);
-  assert.equal(cursorInstall.action, 'install');
+  const copilotInstall = agents.parseAgentAction(
+    agents.resolveAgent('copilot'),
+    ['install'],
+  );
+  assert.equal(copilotInstall.action, 'install');
+  assert.equal(agents.resolveAgent('cursor'), null);
 
   const piUninstall = agents.parseAgentAction(pi, ['uninstall']);
   assert.equal(piUninstall.action, 'uninstall');
@@ -53,10 +55,6 @@ test('agent actions support per-agent install, status, and leftover uninstall', 
 
   const claudeUninstall = agents.parseAgentAction(claude, ['uninstall']);
   assert.equal(claudeUninstall.action, 'uninstall');
-
-  assert.equal(sc.id, 'subconscious-code');
-  assert.equal(agents.parseAgentAction(sc, []).action, 'launch');
-  assert.equal(agents.parseAgentAction(sc, ['install']).action, 'install');
 
   assert.throws(
     () => agents.parseAgentAction(claude, ['install']),
@@ -397,6 +395,29 @@ test('config edit requires a terminal and rejects unknown editors', async () => 
   assert.match(unknown.stderr, /Unknown editor 'emacs' \(use .*vim, nano\)/);
 });
 
+test('subc cursor reports that Cursor support ended and how to clean up', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const cli = new URL('../bin/cli.js', import.meta.url);
+  const env = { ...process.env, SUBC_CONFIG_DIR: testConfigDir, NO_COLOR: '1' };
+  for (const args of [
+    ['cursor'],
+    ['cursor', 'uninstall'],
+    ['help', 'cursor'],
+    ['setup', 'cursor'],
+  ]) {
+    const result = spawnSync(process.execPath, [cli.pathname, ...args], {
+      encoding: 'utf-8',
+      env,
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /no longer supports Cursor/);
+    assert.match(result.stderr, /~\/\.cursor\/hooks\.json/);
+    assert.match(result.stderr, /beforeSubmitPrompt and\s+preCompact/);
+    assert.match(result.stderr, /%USERPROFILE%\\\.cursor/);
+    assert.doesNotMatch(result.stderr, /Unknown command/);
+  }
+});
+
 test('profile extras can remap Claude picker slots only to catalog models', () => {
   const previous = process.env.ANTHROPIC_DEFAULT_OPUS_MODEL;
   delete process.env.ANTHROPIC_DEFAULT_OPUS_MODEL;
@@ -570,7 +591,7 @@ test('a blank profile model follows the first live catalog entry', () => {
     );
 
     const catalog = {
-      source: 'available',
+      source: 'catalog',
       models: ['subconscious/glm-5.3-marathon', 'subconscious/glm-5.2'],
     };
     assert.equal(
@@ -588,7 +609,7 @@ test('a blank profile model follows the first live catalog entry', () => {
 });
 
 test('a removed saved default yields to the first live model but explicit overrides do not', () => {
-  for (const source of ['available', 'public']) {
+  for (const source of ['catalog', 'public']) {
     const catalog = {
       source,
       models: ['subconscious/live', 'subconscious/other'],
@@ -659,21 +680,9 @@ test('agent-specific credentials work without a shared profile key', async () =>
 });
 
 test('managed agent binaries take precedence over older PATH installations', () => {
-  const sc = agents.resolveAgent('sc');
   const managed = path.join(path.sep, 'managed', 'sc-bin');
   const cargo = path.join(path.sep, 'legacy', 'cargo-bin');
 
-  assert.deepEqual(
-    agents.preferredBinDirsForAgent(
-      sc,
-      { SC_INSTALL_DIR: managed },
-      '/home/test',
-    ),
-    [managed],
-  );
-  assert.deepEqual(agents.preferredBinDirsForAgent(sc, {}, '/home/test'), [
-    path.join('/home/test', '.local', 'bin'),
-  ]);
   assert.deepEqual(
     agents.preferredBinDirsForAgent(agents.resolveAgent('codex')),
     [],

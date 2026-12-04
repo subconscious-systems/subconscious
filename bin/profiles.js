@@ -12,9 +12,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { c } from './colors.js';
 import { PUBLIC_CATALOG_FALLBACK_MESSAGE } from './models.js';
+import { describeFailure } from './network.js';
 import {
   profileTemplate,
   RUNBOOK_DEFAULTS,
+  resolvedProfileValues,
   SUPPORTED_MODELS,
 } from './profile-settings.js';
 
@@ -26,6 +28,10 @@ export {
   SUPPORTED_MODELS,
 } from './profile-settings.js';
 
+export function systemCaEnabledFor(profile) {
+  return String(resolvedProfileValues(profile).SYSTEM_CA ?? '').trim() === 'on';
+}
+
 import { runWindows, windowsEditor } from './windows/process.js';
 
 export const DEFAULT_PROFILE = 'default';
@@ -36,6 +42,10 @@ const PREVIOUS_DEFAULT_GATEWAYS = new Set([
 const CONFIG_OVERRIDE = process.env.SUBC_CONFIG_DIR?.trim();
 const CONFIG_DIR = CONFIG_OVERRIDE || path.join(os.homedir(), '.subconscious');
 export const PROFILES_DIR = path.join(CONFIG_DIR, 'profiles');
+/** Absolute path of the subc config dir (~/.subconscious or $SUBC_CONFIG_DIR). */
+export function configDir() {
+  return CONFIG_DIR;
+}
 const LEGACY_PROFILES_DIR = CONFIG_OVERRIDE
   ? null
   : path.join(os.homedir(), '.subcon', 'profiles');
@@ -556,11 +566,49 @@ export async function configCommand(
 export function modelsCommand(models = SUPPORTED_MODELS, options = {}) {
   const selectedModel =
     options.selectedModel || models[0] || RUNBOOK_DEFAULTS.MODEL;
+  const entryById = new Map(
+    (options.entries ?? []).map((entry) => [entry.id, entry]),
+  );
+  const lifecycleNote = (model) => {
+    const lifecycle = entryById.get(model)?.lifecycle;
+    if (!lifecycle) return '';
+    const date = lifecycle.deprecation_date
+      ? ` until ${lifecycle.deprecation_date}`
+      : '';
+    const replacement = lifecycle.replacement
+      ? ` ${c.dim}-> ${lifecycle.replacement}${c.reset}`
+      : '';
+    if (lifecycle.status === 'deprecated') {
+      return `  ${c.yellow}[deprecated${date}]${c.reset}${replacement}`;
+    }
+    if (lifecycle.status === 'retired') {
+      return `  ${c.red}[retired${date}]${c.reset}${replacement}`;
+    }
+    return '';
+  };
   console.log(`\n  ${c.bold}Available models${c.reset}\n`);
   for (const model of models) {
     const suffix =
       model === selectedModel ? ` ${c.dim}(default)${c.reset}` : '';
-    console.log(`  ${c.cyan}${model}${c.reset}${suffix}`);
+    console.log(
+      `  ${c.cyan}${model}${c.reset}${suffix}${lifecycleNote(model)}`,
+    );
+  }
+  const selectedLifecycle = entryById.get(selectedModel)?.lifecycle;
+  if (selectedLifecycle?.status === 'deprecated') {
+    const when = selectedLifecycle.deprecation_date
+      ? ` on ${selectedLifecycle.deprecation_date}`
+      : '';
+    const to = selectedLifecycle.replacement
+      ? ` Migrate to ${selectedLifecycle.replacement}.`
+      : '';
+    console.error(
+      `\n  ${c.yellow}Selected model ${selectedModel} is deprecated${when}.${to}${c.reset}`,
+    );
+  } else if (selectedLifecycle?.status === 'retired') {
+    console.error(
+      `\n  ${c.yellow}Selected model ${selectedModel} is retired and may stop serving without notice.${c.reset}`,
+    );
   }
   if (options.source === 'public' && options.hasApiKey) {
     console.error(`\n  ${c.dim}${PUBLIC_CATALOG_FALLBACK_MESSAGE}${c.reset}`);
@@ -568,7 +616,7 @@ export function modelsCommand(models = SUPPORTED_MODELS, options = {}) {
     console.error(
       `\n  ${c.yellow}Could not fetch the live model catalog; showing packaged defaults.${c.reset}`,
     );
-    console.error(`  ${c.dim}${options.error.message}${c.reset}`);
+    console.error(`  ${c.dim}${describeFailure(options.error)}${c.reset}`);
   }
   console.log();
 }

@@ -10,6 +10,7 @@ import fs from 'node:fs/promises';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { c } from './colors.js';
+import { proxyAwareFetch } from './network.js';
 import {
   compareVersions,
   detectInstallTarget,
@@ -42,7 +43,7 @@ export async function currentCliVersion() {
   return pkg.version;
 }
 
-export async function fetchLatestVersion(fetchImpl = fetch) {
+export async function fetchLatestVersion(fetchImpl = proxyAwareFetch) {
   const res = await fetchImpl(
     `https://registry.npmjs.org/${PACKAGE_NAME}/latest`,
     {
@@ -85,16 +86,16 @@ function askYesNo(question) {
   });
 }
 
-function runInstall(command) {
+function runInstall() {
+  const target = detectInstallTarget();
   if (process.platform === 'win32') {
-    const target = detectInstallTarget();
     return runWindows(target.command, target.args).then(
       (code) => code === 0,
       () => false,
     );
   }
   return new Promise((resolve) => {
-    const child = spawn(command, { shell: true, stdio: 'inherit' });
+    const child = spawn(target.command, target.args, { stdio: 'inherit' });
     child.on('error', () => resolve(false));
     child.on('exit', (code) => resolve(code === 0));
   });

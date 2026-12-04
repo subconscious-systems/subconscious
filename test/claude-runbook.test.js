@@ -61,6 +61,46 @@ test('an UNSET subagent model follows the launch model', () => {
   assert.equal(result.stdout, 'false\nsubconscious/main-model\n0');
 });
 
+test('Claude launch leaves the Claude config folder up to the user', async () => {
+  const configBin = path.join(testDir, 'config-bin');
+  await fs.mkdir(configBin, { recursive: true });
+  await fs.writeFile(
+    path.join(configBin, 'claude'),
+    '#!/bin/sh\nprintf \'%s\' "$CLAUDE_CONFIG_DIR"\n',
+    { mode: 0o755 },
+  );
+  const { CLAUDE_CONFIG_DIR: _shellConfigDir, ...shellEnv } = process.env;
+  const base = {
+    PATH: `${configBin}:${process.env.PATH}`,
+    GATEWAY_URL: 'https://gateway.example',
+    API_KEY: 'sk-test',
+    MODEL: 'subconscious/main-model',
+    SUBC_CONFIG_DIR: path.join(testDir, 'subc-config'),
+  };
+
+  const launched = runSync(
+    launchCommand('claude-code', { env: { ...shellEnv, ...base } }),
+  );
+  assert.equal(launched.status, 0, launched.stderr);
+  assert.equal(
+    launched.stdout,
+    '',
+    'subc must not point Claude Code at a config dir of its own',
+  );
+
+  const own = runSync(
+    launchCommand('claude-code', {
+      env: { ...shellEnv, ...base, CLAUDE_CONFIG_DIR: '/custom/claude' },
+    }),
+  );
+  assert.equal(own.status, 0, own.stderr);
+  assert.equal(
+    own.stdout,
+    '/custom/claude',
+    'a user-set CLAUDE_CONFIG_DIR passes through verbatim',
+  );
+});
+
 test('Claude launch picker stays inside the live catalog', async () => {
   const pickerDir = path.join(testDir, 'picker-bin');
   await fs.mkdir(pickerDir, { recursive: true });
