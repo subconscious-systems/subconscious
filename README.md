@@ -507,7 +507,8 @@ that request fails, it falls back to the public `/v1/models` fleet list, then
 to the models packaged with the CLI:
 
 ```text
-subconscious/glm-5.3-marathon (default)
+subconscious/deepseek-v4.1-flash-1017 (default)
+subconscious/glm-5.3-marathon
 subconscious/glm-5.2
 subconscious/tim-qwen3.6-27b
 subconscious/deepseek-v4-flash-marathon
