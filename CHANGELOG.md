@@ -1,5 +1,19 @@
 # Changelog
 
+## [9.1.0](https://github.com/subconscious-systems/subconscious/compare/v9.0.0...v9.1.0) (2026-12-07)
+
+
+### Features
+
+* **cli:** default new profiles to DeepSeek V4.1 Flash 1017 ([619d002](https://github.com/subconscious-systems/subconscious/commit/619d002aa8159dabfa51689a91e2388f28d980fb))
+* **cli:** default new profiles to DeepSeek V4.1 Flash 1017 ([e698844](https://github.com/subconscious-systems/subconscious/commit/e698844e3f51299caed56bde5c7aac653d828d86))
+
+
+### Bug fixes
+
+* **opencode:** only pass --standalone when the installed CLI supports it ([c44b119](https://github.com/subconscious-systems/subconscious/commit/c44b119914a36d32442897155eea910cb05d4cc7))
+* **opencode:** only pass standalone when supported ([b91d881](https://github.com/subconscious-systems/subconscious/commit/b91d881d14998602abbb6e39683eef5faccf4c2c))
+
 ## [9.0.0](https://github.com/subconscious-systems/subconscious/compare/v8.3.0...v9.0.0) (2026-12-03)
 
 
