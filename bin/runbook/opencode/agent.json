@@ -48,7 +48,7 @@
   "prerequisites": [],
   "launch": {
     "argv": ["opencode", "{args}"],
-    "headless_argv": ["opencode", "run", "--standalone", "{args}"],
+    "headless_argv": ["opencode", "run", "{args}"],
     "headless_stdin": "{prompt}",
     "headless_platforms": ["darwin", "linux"],
     "resume": ["--session", "{sessionId}"],
