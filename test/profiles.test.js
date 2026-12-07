@@ -638,6 +638,51 @@ test('a removed saved default yields to the first live model but explicit overri
   );
 });
 
+test('a fresh configuration defaults to DeepSeek V4.1 Flash 1017', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const cli = new URL('../bin/cli.js', import.meta.url);
+  const freshDir = await fs.mkdtemp(
+    path.join(os.tmpdir(), 'subc-default-model-'),
+  );
+  try {
+    const created = spawnSync(
+      process.execPath,
+      [cli.pathname, '-p', 'fresh-default', 'config', 'create'],
+      {
+        encoding: 'utf-8',
+        env: {
+          ...process.env,
+          SUBC_CONFIG_DIR: freshDir,
+          NO_COLOR: '1',
+          SUBC_DISABLE_UPDATE_CHECK: '1',
+        },
+      },
+    );
+    assert.equal(created.status, 0, created.stderr);
+    const text = await fs.readFile(
+      path.join(freshDir, 'profiles', 'fresh-default.env'),
+      'utf-8',
+    );
+    assert.match(text, /^MODEL=subconscious\/deepseek-v4\.1-flash-1017$/m);
+    assert.equal(DEFAULTS.model, 'subconscious/deepseek-v4.1-flash-1017');
+    assert.doesNotMatch(DEFAULTS.model, /marathon/i);
+  } finally {
+    await fs.rm(freshDir, { recursive: true, force: true });
+  }
+});
+
+test('the packaged list leads with the new default and keeps Marathon models selectable', () => {
+  const packaged = profiles.SUPPORTED_MODELS;
+  assert.equal(packaged[0], 'subconscious/deepseek-v4.1-flash-1017');
+  for (const model of [
+    'subconscious/glm-5.3-marathon',
+    'subconscious/deepseek-v4-flash-marathon',
+    'subconscious/deepseek-v4.1-flash-marathon',
+  ]) {
+    assert.ok(packaged.includes(model), `${model} must stay selectable`);
+  }
+});
+
 test('agent-specific credentials work without a shared profile key', async () => {
   const previousSpecific = process.env.CODEX_API_KEY;
   const previousShared = process.env.SUBCONSCIOUS_API_KEY;
