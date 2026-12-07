@@ -247,7 +247,7 @@ test('every headless agent runs exactly this argv and stdin', () => {
       stdin: 'ignore',
     },
     opencode: {
-      argv: ['opencode', 'run', '--standalone', '--x'],
+      argv: ['opencode', 'run', '--x'],
       stdin: 'pipe',
     },
     pi: {
