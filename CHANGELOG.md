@@ -1,5 +1,12 @@
 # Changelog
 
+## [9.1.1](https://github.com/subconscious-systems/subconscious/compare/v9.1.0...v9.1.1) (2026-12-08)
+
+
+### Bug fixes
+
+* label every image and remove at most one per request (SUBCON-1085) ([226f72b](https://github.com/subconscious-systems/subconscious/commit/226f72bf174e971d7139930b549368637da1e3e4))
+
 ## [9.1.0](https://github.com/subconscious-systems/subconscious/compare/v9.0.0...v9.1.0) (2026-12-07)
 
 
