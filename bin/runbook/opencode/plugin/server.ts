@@ -5,10 +5,12 @@
 // compaction plugins used, so neither loaded at all on 2.x.
 //
 // What it does: keep requests to Subconscious at the newest screenshots. The
-// shared window logic in ../../image-window/window.js replaces the oldest
-// images with a text label before upload, which keeps Subconscious Cache
-// reusing the rest of the conversation; the gateway applies the same rule
-// server-side, but only after the bytes have made the trip.
+// shared window logic in ../../image-window/window.js puts a text label before
+// every image and removes the oldest images before upload, at most one more
+// per request. That keeps Subconscious Cache reusing the rest of the
+// conversation. The gateway does not trim or label images, and it refuses a
+// body over 48 MiB, so this plugin is the only place OpenCode's images are
+// trimmed.
 //
 // What it deliberately does not do yet: report compactions to the gateway.
 // The v1 plugin that did is no longer loadable, and the v2 event surface for
