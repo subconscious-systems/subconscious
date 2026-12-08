@@ -333,7 +333,16 @@ Placeholders:
 
 ## Long screenshot sessions
 
-Coding agents resend every screenshot on every turn, so a long computer-use or screenshot session grows until the gateway refuses it. For vision models, subc applies one rule in Pi and OpenCode before a request leaves the machine: keep the newest screenshots, up to 30 and about 25 MiB in total, and put the text `image` where older ones were. It never removes more than one screenshot per turn, because Subconscious Cache reuses around one removed screenshot, not several; a big screenshot can take the total past 25 MiB for a few turns while it catches up, and only past 30 MiB does it drop straight back to 25. The gateway applies the same rule, so it receives exactly what its own window would produce, and Subconscious Cache still reuses the rest of the conversation: each turn only reads the new screenshot.
+Coding agents resend every screenshot on every turn, so a long computer-use or screenshot session grows until the gateway refuses it. The gateway answers a request body over 48 MiB with HTTP 413 `request_too_large`. It does not trim screenshots and does not add text around them, so the client owns both. For vision models, subc applies one rule in Pi and OpenCode before a request leaves the machine:
+
+- Put the text `image` before every screenshot, on every request that has a screenshot.
+- Keep the newest screenshots, up to 30 and about 25 MiB in total.
+- Remove each older screenshot and leave its `image` text.
+- Remove at most one more screenshot per request than the request before it.
+
+Subconscious Cache reuses the conversation across one removed span per request. The `image` text is already in place, so removing a screenshot removes only the screenshot's own tokens, and each turn only reads what is new. A turn that adds several screenshots still removes only one. A session that adds screenshots faster than one per request therefore keeps more than 30 screenshots or 25 MiB until the window catches up. Only a request that would pass 30 MiB drops straight back under 25 MiB and 30 screenshots. That request loses its cache hit instead of failing.
+
+subc does not trim screenshots for Claude Code, Codex, Copilot, or DeepSeek Harness. A long screenshot session in one of them can reach the 48 MiB limit unless the agent compacts its own history first.
 
 | Agent | How subc applies it |
 | --- | --- |

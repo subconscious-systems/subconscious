@@ -2,26 +2,31 @@
 //
 // Every coding agent resends its whole history, every screenshot included, on
 // every turn, so a long screenshot session's upload grows without end. The
-// Subconscious gateway keeps only the newest images before it forwards a
-// request, but that does not stop the agent uploading all of them. subc's Pi
-// extension (index.ts) and OpenCode plugin apply this rule before the request
-// leaves the machine:
+// Subconscious gateway refuses a request body over 48 MiB with HTTP 413
+// request_too_large. It does not trim images and does not add text around
+// them, so the client owns both. subc's Pi extension (index.ts) and OpenCode
+// plugin apply this rule before the request leaves the machine:
 //
-//   keep the newest screenshots, up to MAX_IMAGES and about SOFT_IMAGE_BYTES
-//   in total; replace every older one with the text IMAGE_LABEL.
+//   put the text IMAGE_LABEL before every image; keep the newest images, up
+//   to MAX_IMAGES and about SOFT_IMAGE_BYTES in total; remove every older
+//   image and leave its label.
 //
-// The label is what keeps Subconscious Cache working. The gateway puts the
-// same label before every image, so replacing an image with it removes only
-// the image's own tokens and nothing around it moves; the cache then reuses
-// the rest of the conversation and each turn only reads the new screenshot.
+// The label is what keeps Subconscious Cache working. Because the label is
+// before every image on every request, removing an image later removes only
+// the image's own tokens, and nothing around it moves. The cache then reuses
+// the rest of the conversation. The window labels every image from the first
+// request that has one, not only once trimming starts. Otherwise the prompt
+// would change for every image at the moment trimming starts.
 //
-// The cache reuses across one removed image per turn, not several, so the
-// window never removes more than one screenshot per turn. A big screenshot can
-// take the total over SOFT_IMAGE_BYTES for a few turns while the window
-// catches up one screenshot at a time. Only if a request would pass
-// HARD_IMAGE_BYTES does it drop
-// straight back to the soft limit, which costs that turn's cache hit instead
-// of failing the request.
+// The cache reuses KV across one removed span per request, so each request
+// removes at most one more image than the request before it. The window
+// replays the history request by request, and each assistant message closes
+// the request that produced it. A turn that adds several images therefore
+// still removes one, and the window catches up over the next requests. Until
+// it does, a request can keep more than MAX_IMAGES or SOFT_IMAGE_BYTES: both
+// are soft limits. Only a request that would pass HARD_IMAGE_BYTES drops
+// straight back under both soft limits, which costs that request its cache
+// hit instead of failing it.
 
 export const MAX_IMAGES = 30;
 export const IMAGE_LABEL = 'image';
@@ -41,47 +46,22 @@ export const HARD_IMAGE_BYTES =
     DEFAULT_HARD_IMAGE_MIB,
   ) * MIB;
 const SUBCONSCIOUS_MODEL = /^subconscious\//;
-const LABEL_PART = Object.freeze({ type: 'text', text: IMAGE_LABEL });
 
 function positiveNumber(raw, fallback) {
   const value = Number(raw);
   return Number.isFinite(value) && value > 0 ? value : fallback;
 }
 
-/**
- * How many of the oldest images to drop, given each image's size in order
- * (oldest first). The answer for a request is worked out turn by turn over
- * its history, as if each earlier screenshot had just arrived, so it depends
- * only on the request and consecutive turns differ by at most one removal
- * (except at the hard limit). The newest image is always kept.
- */
-export function imagesToDrop(
-  sizes,
-  maxImages = MAX_IMAGES,
-  softBytes = SOFT_IMAGE_BYTES,
-  hardBytes = HARD_IMAGE_BYTES,
-) {
-  const total = [0];
-  for (const size of sizes) total.push(total.at(-1) + size);
-  const kept = (from, to) => total[to] - total[from];
-  let dropped = 0;
-  // Smallest drop count that meets both soft limits for the first k images.
-  let needed = 0;
-  for (let k = 1; k <= sizes.length; k++) {
-    needed = Math.max(needed, k - maxImages);
-    while (needed < k - 1 && kept(needed, k) > softBytes) needed += 1;
-    dropped = Math.max(dropped, Math.min(dropped + 1, needed));
-    if (kept(dropped, k) > hardBytes) dropped = needed;
-  }
-  return dropped;
-}
-
 function contentParts(message) {
-  return Array.isArray(message.content) ? message.content : [];
+  return Array.isArray(message?.content) ? message.content : [];
 }
 
 function isChatImage(part) {
   return part?.type === 'image_url';
+}
+
+function isLabel(part) {
+  return part?.type === 'text' && part.text === IMAGE_LABEL;
 }
 
 function chatImageSize(part) {
@@ -91,8 +71,55 @@ function chatImageSize(part) {
 }
 
 /**
- * Returns a new OpenAI chat payload with the oldest images replaced by the
- * label, or undefined when there is nothing to change.
+ * The size of every image in the messages, oldest first, and the image count
+ * of each request in the history, oldest first and ending with this one. Each
+ * assistant message closes the request that produced it.
+ */
+export function imageHistory(messages) {
+  const sizes = [];
+  const requests = [];
+  for (const message of messages) {
+    if (message?.role === 'assistant') requests.push(sizes.length);
+    for (const part of contentParts(message))
+      if (isChatImage(part)) sizes.push(chatImageSize(part));
+  }
+  requests.push(sizes.length);
+  return { sizes, requests };
+}
+
+/**
+ * How many of the oldest images this request removes, given its imageHistory.
+ * Each request removes at most one image more than the request before it. A
+ * request that would pass the hard limit instead drops straight back under
+ * both soft limits. The answer depends only on the request, and the newest
+ * image is always kept.
+ */
+export function imagesToDrop(
+  { sizes, requests },
+  maxImages = MAX_IMAGES,
+  softBytes = SOFT_IMAGE_BYTES,
+  hardBytes = HARD_IMAGE_BYTES,
+) {
+  const total = [0];
+  for (const size of sizes) total.push(total.at(-1) + size);
+  const kept = (from, to) => total[to] - total[from];
+  let dropped = 0;
+  // Fewest oldest images to drop for the rest to meet both soft limits.
+  let needed = 0;
+  for (const count of requests) {
+    needed = Math.max(needed, count - maxImages);
+    while (needed + 1 < count && kept(needed, count) > softBytes) needed += 1;
+    if (dropped < needed) dropped += 1;
+    if (kept(dropped, count) > hardBytes) dropped = needed;
+  }
+  return dropped;
+}
+
+/**
+ * Returns a new OpenAI chat payload with the label before every image and the
+ * oldest images removed, or undefined when there is nothing to change. A
+ * removed image leaves only its label. An image that already follows the
+ * label gets no second one.
  */
 export function windowImages(
   payload,
@@ -102,22 +129,33 @@ export function windowImages(
 ) {
   if (!SUBCONSCIOUS_MODEL.test(payload?.model ?? '')) return undefined;
   if (!Array.isArray(payload.messages)) return undefined;
-  const sizes = payload.messages
-    .flatMap(contentParts)
-    .filter(isChatImage)
-    .map(chatImageSize);
-  let drop = imagesToDrop(sizes, maxImages, softBytes, hardBytes);
-  if (drop === 0) return undefined;
+  const history = imageHistory(payload.messages);
+  if (history.sizes.length === 0) return undefined;
+  let drop = imagesToDrop(history, maxImages, softBytes, hardBytes);
+  let changed = false;
   const messages = payload.messages.map((message) => {
-    if (drop === 0 || !Array.isArray(message.content)) return message;
-    const content = message.content.map((part) => {
-      if (drop === 0 || !isChatImage(part)) return part;
-      drop -= 1;
-      return LABEL_PART;
+    const parts = contentParts(message);
+    if (!parts.some(isChatImage)) return message;
+    const content = [];
+    parts.forEach((part, index) => {
+      if (!isChatImage(part)) {
+        content.push(part);
+        return;
+      }
+      if (!isLabel(parts[index - 1])) {
+        content.push({ type: 'text', text: IMAGE_LABEL });
+        changed = true;
+      }
+      if (drop > 0) {
+        drop -= 1;
+        changed = true;
+      } else {
+        content.push(part);
+      }
     });
     return { ...message, content };
   });
-  return { ...payload, messages };
+  return changed ? { ...payload, messages } : undefined;
 }
 
 /**
