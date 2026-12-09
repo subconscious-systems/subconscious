@@ -1,5 +1,12 @@
 # Changelog
 
+## [9.2.0](https://github.com/subconscious-systems/subconscious/compare/v9.1.1...v9.2.0) (2026-12-09)
+
+
+### Features
+
+* **opencode:** compact the session when a request passes 32 MiB ([e7a89ad](https://github.com/subconscious-systems/subconscious/commit/e7a89ada709bcdc65f28039d529c1e37cd1d353b))
+
 ## [9.1.1](https://github.com/subconscious-systems/subconscious/compare/v9.1.0...v9.1.1) (2026-12-08)
 
 
