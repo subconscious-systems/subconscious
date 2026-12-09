@@ -114,7 +114,7 @@
       "name": "OPENCODE_CONFIG_CONTENT",
       "lifetime": "launch",
       "value": "{opencodeConfig}",
-      "description": "Provider, models, limits, and the Subconscious image window plugin, built for every catalog model. It reaches a private server, never a shared background service, so run.sh launches standalone."
+      "description": "Provider, models, limits, and the Subconscious plugin (image window and size-based compaction), built for every catalog model. It reaches a private server, never a shared background service, so run.sh launches standalone."
     },
     {
       "kind": "file",
