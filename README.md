@@ -173,7 +173,7 @@ The packaged integrations live in `bin/runbook`.
 
 | Command | Behavior |
 | --- | --- |
-| `subc opencode` | Launch OpenCode with the runbook provider, image window plugin, and context/output limits |
+| `subc opencode` | Launch OpenCode with the runbook provider, the plugin for the image window and size-based compaction, and context/output limits |
 | `subc claude` | Launch Claude Code with the runbook environment, context limits, and subagent limits |
 | `subc codex` | Launch Codex with the runbook provider and a temporary model catalog |
 | `subc pi` | Refresh the Pi provider from the live catalog, then launch |
@@ -350,6 +350,12 @@ subc does not trim screenshots for Claude Code, Codex, Copilot, or DeepSeek Harn
 | Pi | An extension installed with the provider (`bin/runbook/image-window/index.ts`, on `before_provider_request`). |
 
 The rule is in `bin/runbook/image-window/window.js`. `SUBCONSCIOUS_IMAGE_WINDOW_SOFT_MIB` and `SUBCONSCIOUS_IMAGE_WINDOW_HARD_MIB` change the two limits (defaults 25 and 30). Text-only models are left alone, and a request the integrations do not recognize is sent unchanged.
+
+### Size-based compaction in OpenCode
+
+Subconscious compresses context on the server, so the token counts OpenCode sees stay low and its own auto compaction rarely starts. The OpenCode plugin therefore also watches request size. When a main-session request to a Subconscious model is larger than 32 MiB after the image window, the plugin asks OpenCode to compact the session. OpenCode runs the compaction after the current step. The compaction request itself never counts, so a compaction never starts another one.
+
+`SUBCONSCIOUS_COMPACT_AT_MIB` changes the threshold (default 32). The compaction request carries the full history, so it is larger than the request that started it. Keep the threshold well under the gateway limit. If the compaction request is refused with a 413, OpenCode retries the compaction with a text-only summary. The rule is in `bin/runbook/opencode/size-compaction.js`.
 
 ## Sessions and cross-harness handoff
 
