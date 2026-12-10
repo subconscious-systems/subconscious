@@ -312,6 +312,27 @@ test('the launch still authenticates and compacts after the snapshot guard', asy
   );
 });
 
+test('an old Codex turns shell snapshots off entirely', async () => {
+  // Codex applies shell_environment_policy.exclude to snapshots only since
+  // 0.158.0 (openai/codex#48099). On older versions the exclude list would
+  // not keep the key out of ~/.codex/shell_snapshots, so subc writes no
+  // snapshot at all there instead (openai/codex#30971).
+  const old = await captureArgs({ FAKE_CODEX_VERSION: '0.143.0' });
+  assert.ok(old.includes('features.shell_snapshot=false'), old.join(' '));
+  // The inserted words are template words, so the {tempFile} substitution
+  // still has to reach the catalog flag past them.
+  const flag = old.find((arg) => arg.startsWith('model_catalog_json='));
+  assert.ok(flag, old.join(' '));
+  await fs.access(flag.slice('model_catalog_json='.length));
+  for (const version of ['0.158.0', '0.175.0']) {
+    const recent = await captureArgs({ FAKE_CODEX_VERSION: version });
+    assert.ok(
+      !recent.includes('features.shell_snapshot=false'),
+      `${version} honors the exclude list and keeps snapshots: ${recent.join(' ')}`,
+    );
+  }
+});
+
 test('the Codex help tells users to delete old snapshot files', () => {
   // Earlier launches could write the gateway key into
   // ~/.codex/shell_snapshots; users have to remove those files themselves.

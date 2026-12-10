@@ -13,6 +13,41 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/../lib.sh"
 
+# Codex snapshots every exported variable of its environment into
+# ~/.codex/shell_snapshots/*.sh, mode 644, and a killed session leaves the
+# file behind (openai/codex#30971). subc already keeps the gateway key out of
+# that file by data: the launch passes shell_environment_policy.exclude, and
+# API_KEY and CODEX_API_KEY never reach the process. Codex applies that
+# exclude list to snapshots only since 0.158.0 (openai/codex#48099); on older
+# versions the snapshot would still capture SUBCONSCIOUS_API_KEY, so the
+# snapshot feature is turned off there instead: no snapshot, nothing to leak.
+
+# True when version $1 sorts strictly before $2, both x.y.z.
+subc_version_lt() {
+  local a="$1" b="$2" IFS='.'
+  set -- $a
+  local a1=$((10#$1)) a2=$((10#$2)) a3=$((10#$3))
+  set -- $b
+  [ $((a1 * 1000000 + a2 * 1000 + a3)) -lt $((10#$1 * 1000000 + 10#$2 * 1000 + 10#$3)) ]
+}
+
+# The installed Codex version, or empty when it cannot be read. The probe
+# reads no stdin, so a headless caller's input is left for the agent.
+subc_codex_version() {
+  codex --version </dev/null 2>/dev/null |
+    grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true
+}
+
+version="$(subc_codex_version)"
+if [ -n "$version" ] && subc_version_lt "$version" "0.158.0"; then
+  # Insert right after the binary word, where the template's own -c words
+  # go; both inserted words are template words too, so the rewrite window
+  # grows with them and the {tempFile} substitution still reaches the
+  # catalog flag.
+  set -- "${1:?codex argv is empty}" -c features.shell_snapshot=false "${@:2}"
+  SUBC_TEMPLATE_WORDS=$(( ${SUBC_TEMPLATE_WORDS:-0} + 2 ))
+fi
+
 write_model_catalog() {
   local catalog_file="$1" model_id vision_fields index=0 multi_agent_json="null"
   if [[ -n "$CODEX_MULTI_AGENT_VERSION" ]]; then
