@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   codexUserExcludeNames,
+  keyAliasNames,
   parseShellEnvironmentExclude,
   unionExclude,
 } from '../bin/codex-env-policy.js';
@@ -172,6 +173,35 @@ test('a policy this reader cannot be certain of is unparsable', () => {
 test('unionExclude keeps subc names first and drops duplicates', () => {
   assert.deepEqual(unionExclude(['A', 'B'], ['B', 'C', 'C']), ['A', 'B', 'C']);
   assert.deepEqual(unionExclude(['A'], []), ['A']);
+});
+
+test('keyAliasNames finds every env name carrying the resolved key', () => {
+  // The caller's environment can hold the credential under any name, and
+  // every name that reaches the Codex process is persisted into its shell
+  // snapshots (openai/codex#30971), so the exclude list has to be derived
+  // from the launch env itself, not from a fixed set of names.
+  const env = {
+    SUBCONSCIOUS_API_KEY: 'sk-test', // the carrier, never an alias
+    API_KEY: 'sk-test',
+    CODEX_API_KEY: 'sk-test',
+    SUBC_API_KEY: 'sk-test',
+    MY_GATEWAY_TOKEN: 'sk-test',
+    OTHER_TOKEN: 'sk-other',
+    EMPTY: '',
+  };
+  assert.deepEqual(keyAliasNames(env, 'sk-test'), [
+    'API_KEY',
+    'CODEX_API_KEY',
+    'SUBC_API_KEY',
+    'MY_GATEWAY_TOKEN',
+  ]);
+  // No key resolved, or nothing carries it: no aliases.
+  assert.deepEqual(keyAliasNames(env, ''), []);
+  assert.deepEqual(keyAliasNames(env, undefined), []);
+  assert.deepEqual(keyAliasNames(env, 'sk-none'), []);
+  // An empty value never matches an empty key: excluding every empty
+  // variable would be wrong, and an unresolved key guards it anyway.
+  assert.deepEqual(keyAliasNames({ EMPTY: '' }, ''), []);
 });
 
 test('codexUserExcludeNames reads the config.toml under the codex home', async (t) => {

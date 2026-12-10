@@ -12,6 +12,7 @@ import {
 import { claudePickerSettings } from '../claude-picker.js';
 import {
   codexUserExcludeNames,
+  keyAliasNames,
   SNAPSHOT_EXCLUDE_OURS,
   unionExclude,
 } from '../codex-env-policy.js';
@@ -144,12 +145,17 @@ function codexConfig(env, file) {
   // honors the exclude list. A -c list replaces the user's own config.toml
   // exclude list (Codex keeps one), so their names are unioned in; a policy
   // that cannot be read with certainty is left alone, with snapshots off.
+  // The launch env can carry the key under names subc does not set (a
+  // wrapper, a custom alias), so every env name whose value equals the
+  // resolved key is unioned in too — kept out of the snapshot, which is
+  // also the environment its shell commands rebuild, while staying in the
+  // Codex process environment.
   const user = codexUserExcludeNames(env);
   if (user.status === 'unparsable') config['features.shell_snapshot'] = false;
   else
     config['shell_environment_policy.exclude'] = unionExclude(
       SNAPSHOT_EXCLUDE_OURS,
-      user.names,
+      [...user.names, ...keyAliasNames(env, env.SUBCONSCIOUS_API_KEY)],
     );
   if (env.CODEX_EXTERNAL_TOOLS !== 'true') {
     Object.assign(config, {

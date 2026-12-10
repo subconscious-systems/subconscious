@@ -277,6 +277,33 @@ test('Codex keeps the gateway key out of its shell snapshots', async () => {
     ),
     args.join(' '),
   );
+  // A wrapper or a custom alias can carry the same credential under a name
+  // subc does not know, so the fixed list is not enough: the launch derives
+  // the rest from its own env, and every name whose value equals the
+  // resolved key joins the exclude override. The full pipeline has to run
+  // for this — subc's runbookEnv step is what computes it.
+  const aliased = await captureCliArgs({ MY_GATEWAY_TOKEN: 'sk-test' });
+  assert.ok(
+    aliased.includes(
+      'shell_environment_policy.exclude=["SUBCONSCIOUS_API_KEY","CODEX_API_KEY","API_KEY","SUBC_API_KEY","MY_GATEWAY_TOKEN"]',
+    ),
+    aliased.join(' '),
+  );
+  // The alias stays in the Codex process environment; keeping it out of
+  // the snapshot — the environment its shell commands rebuild — is all
+  // the launch changes about it.
+  const lines = (await fs.readFile(capturedEnv, 'utf8')).split('\n');
+  assert.ok(
+    lines.includes('MY_GATEWAY_TOKEN=sk-test'),
+    'a custom name for the key must stay in the Codex process environment',
+  );
+  // A different value under the same kind of name is not the key and is
+  // none of the snapshot guard's business.
+  const untouched = await captureCliArgs({ MY_OTHER_TOKEN: 'sk-unrelated' });
+  assert.ok(
+    !untouched.join(' ').includes('MY_OTHER_TOKEN'),
+    untouched.join(' '),
+  );
 });
 
 test('Codex receives the gateway key only as SUBCONSCIOUS_API_KEY', async () => {
@@ -285,8 +312,13 @@ test('Codex receives the gateway key only as SUBCONSCIOUS_API_KEY', async () => 
   // SUBC_API_KEY would do nothing but sit in the shell snapshot, so they
   // never reach the process: runbookEnv sets the first two, the caller's
   // environment can carry all three, and the runbook's env entries drop
-  // them again.
-  await captureCatalog({ SUBC_API_KEY: 'sk-test' });
+  // them again. A fourth name the caller uses for the key is not subc's to
+  // drop — it stays in the Codex process environment, and the exclude list
+  // keeps it out of the snapshot instead.
+  await captureCatalog({
+    SUBC_API_KEY: 'sk-test',
+    MY_GATEWAY_TOKEN: 'sk-test',
+  });
   const lines = (await fs.readFile(capturedEnv, 'utf8')).split('\n');
   assert.ok(
     lines.includes('SUBCONSCIOUS_API_KEY=sk-test'),
@@ -298,6 +330,10 @@ test('Codex receives the gateway key only as SUBCONSCIOUS_API_KEY', async () => 
       `${name} must not reach the Codex process`,
     );
   }
+  assert.ok(
+    lines.includes('MY_GATEWAY_TOKEN=sk-test'),
+    'a custom name for the key must stay in the Codex process environment',
+  );
 });
 
 test('the launch still authenticates and compacts after the snapshot guard', async () => {

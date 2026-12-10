@@ -399,22 +399,31 @@ test('Codex uses a temporary catalog, native argv and opt-in external tools/suba
 test('Codex on Windows keeps the gateway key out of shell snapshots', async (t) => {
   // Parity with the runbook launch (openai/codex#30971): the exclude list
   // names every variable subc itself gives the gateway key, and only
-  // SUBCONSCIOUS_API_KEY reaches the process.
+  // SUBCONSCIOUS_API_KEY reaches the process. A custom alias for the key is
+  // not subc's to drop — it stays in the Codex process environment, and
+  // the exclude list derives it from the launch env so it cannot land in
+  // the snapshot either.
   const root = await temporary(t);
   const spec = await windowsLaunch(
     'codex',
     [],
-    { ...env, CODEX_API_KEY: 'sk-test', SUBC_API_KEY: 'sk-test' },
+    {
+      ...env,
+      CODEX_API_KEY: 'sk-test',
+      SUBC_API_KEY: 'sk-test',
+      MY_GATEWAY_TOKEN: 'sk-test',
+    },
     { tempRoot: root },
   );
   t.after(spec.cleanup);
   assert.ok(
     spec.args.includes(
-      'shell_environment_policy.exclude=["SUBCONSCIOUS_API_KEY","CODEX_API_KEY","API_KEY","SUBC_API_KEY"]',
+      'shell_environment_policy.exclude=["SUBCONSCIOUS_API_KEY","CODEX_API_KEY","API_KEY","SUBC_API_KEY","MY_GATEWAY_TOKEN"]',
     ),
     spec.args.join(' '),
   );
   assert.equal(spec.env.SUBCONSCIOUS_API_KEY, 'sk-test');
+  assert.equal(spec.env.MY_GATEWAY_TOKEN, 'sk-test');
   for (const name of ['API_KEY', 'CODEX_API_KEY', 'SUBC_API_KEY']) {
     assert.equal(spec.env[name], undefined, name);
   }

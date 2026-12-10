@@ -27,6 +27,7 @@ import {
 } from './claude-picker.js';
 import {
   codexUserExcludeNames,
+  keyAliasNames,
   SNAPSHOT_EXCLUDE_OURS,
 } from './codex-env-policy.js';
 import { c } from './colors.js';
@@ -375,15 +376,20 @@ export function runbookEnv(
   // list (Codex keeps one), so the launch unions their names into its
   // override, and flags a policy it could not read with certainty for the
   // runbook, which then leaves their config alone and writes no snapshot.
+  // The launch env can also carry the key under names subc does not set
+  // (a wrapper, a custom alias), so every env name whose value equals the
+  // resolved key joins the override too — kept out of the snapshot, which
+  // is also the environment its shell commands rebuild, while staying in
+  // the Codex process environment.
   delete env.SUBC_CODEX_USER_EXCLUDES;
   delete env.SUBC_CODEX_SNAPSHOT_OFF;
   if (agent.id === CODEX) {
     const user = codexUserExcludeNames(env, env.HOME);
     if (user.status === 'unparsable') env.SUBC_CODEX_SNAPSHOT_OFF = '1';
     else {
-      const names = [...new Set(user.names)].filter(
-        (name) => !SNAPSHOT_EXCLUDE_OURS.includes(name),
-      );
+      const names = [
+        ...new Set([...user.names, ...keyAliasNames(env, apiKey)]),
+      ].filter((name) => !SNAPSHOT_EXCLUDE_OURS.includes(name));
       if (names.length) {
         env.SUBC_CODEX_USER_EXCLUDES = names
           .map((name) => `,${JSON.stringify(name)}`)

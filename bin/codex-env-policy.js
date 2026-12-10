@@ -301,6 +301,23 @@ export function unionExclude(ours, theirs) {
 }
 
 /**
+ * The env names in a codex launch env carrying the same value as the
+ * resolved gateway key, except the carrier SUBCONSCIOUS_API_KEY. The
+ * caller's environment can hold the credential under any name — a wrapper,
+ * a custom alias — and Codex persists every exported variable into
+ * ~/.codex/shell_snapshots (openai/codex#30971), so each such name joins
+ * the exclude override. The variables stay in the Codex process
+ * environment; what they stop reaching is the snapshot, and with it the
+ * environment of the shell commands Codex rebuilds from that snapshot.
+ */
+export function keyAliasNames(env, key) {
+  if (!key) return [];
+  return Object.keys(env).filter(
+    (name) => name !== 'SUBCONSCIOUS_API_KEY' && env[name] === key,
+  );
+}
+
+/**
  * The user's exclude names from the config.toml under the Codex home:
  * CODEX_DIR, then CODEX_HOME, then `<home>/.codex`, matching where the
  * runbook's own hook cleanup looks. A missing or unreadable file carries
