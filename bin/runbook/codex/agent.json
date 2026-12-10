@@ -246,10 +246,10 @@
     {
       "kind": "cli-config",
       "name": "shell_environment_policy.exclude",
-      "value": "[\"SUBCONSCIOUS_API_KEY\",\"CODEX_API_KEY\",\"API_KEY\",\"SUBC_API_KEY\"${SUBC_CODEX_USER_EXCLUDES}]",
+      "value": "[\"SUBCONSCIOUS_API_KEY\",\"CODEX_API_KEY\",\"API_KEY\",\"SUBC_API_KEY\"]",
       "lifetime": "launch",
       "description": "Keeps the gateway key out of Codex shell snapshots; see openai/codex#30971.",
-      "note": "Codex writes every exported variable of its environment into ~/.codex/shell_snapshots/*.sh, mode 644, and a killed session leaves the file behind. It applies the exclude list to snapshots only since 0.158.0 (openai/codex#48099); on older versions run.sh passes features.shell_snapshot=false instead. A -c exclude list replaces every exclude list the user configured — the user-level config.toml, its profile config files (<name>.config.toml, full configs Codex loads for the selected profile), and the project-scoped .codex/config.toml layers a trusted project adds (Codex keeps exactly one) — so the launcher unions all of their names in through ${SUBC_CODEX_USER_EXCLUDES}; the same variable also carries every other launch-env name whose value equals the resolved key (a wrapper or custom alias can hold it), which is kept out of the snapshot — and so out of the environment its shell commands rebuild from it — while staying in the Codex process environment; when one of those policies cannot be read with certainty (SUBC_CODEX_SNAPSHOT_OFF) the runbook drops this override to leave every config alone and turns snapshots off instead. A user -c override of this key or of features.shell_snapshot in the passthrough args would land after it and win, so the launch rewrites those words: their exclude names merge into this list in the same still-last word, and anything that cannot be merged turns snapshots off."
+      "note": "Codex writes every exported variable of its environment into ~/.codex/shell_snapshots/*.sh, mode 644, and a killed session leaves the file behind. It applies the exclude list to snapshots only since 0.158.0 (openai/codex#48099); on older versions run.sh passes features.shell_snapshot=false instead. A -c exclude list replaces a user's own config.toml exclude list for this launch."
     },
     {
       "kind": "cli-config",

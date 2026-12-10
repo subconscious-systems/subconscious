@@ -1,8 +1,4 @@
 import { agentInputs, agentKeyName } from './agent-data.js';
-import {
-  guardCodexPassthroughArgs,
-  snapshotExcludeUnion,
-} from './codex-env-policy.js';
 import { openCodeConfigFromEnv } from './opencode-provider.js';
 import { isUnsetSetting } from './profiles.js';
 
@@ -193,20 +189,8 @@ export function launchPlan(agent, { env, args = [], prompt } = {}) {
     !headless && launch.mode_word && args[0] === launch.mode_word
       ? args.slice(1)
       : args;
-  const { values, rest: passthrough } = takeFlags(agent, words);
+  const { values, rest } = takeFlags(agent, words);
   const resolved = resolveAgentEnv(agent, resolveInputs(agent, env, values));
-  // A user -c override of the snapshot policy in the passthrough args
-  // lands after subc's own -c words, where Codex keeps the last value for
-  // a key, so it would silently replace the exclude list keeping the
-  // gateway key out of ~/.codex/shell_snapshots (openai/codex#30971), or
-  // re-enable the snapshots the launch turned off. The guard merges their
-  // exclude names into the still-last word and forces shell snapshots off
-  // for anything it cannot merge. The headless prompt never gets here: it
-  // is passed separately, below.
-  const rest =
-    agent.id === 'codex'
-      ? guardCodexPassthroughArgs(passthrough, snapshotExcludeUnion(resolved))
-      : passthrough;
   const template = headless ? launch.headless_argv : launch.argv;
   const { argv, templateWords } = expandArgv(
     agent,

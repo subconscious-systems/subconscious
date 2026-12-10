@@ -25,13 +25,6 @@ import {
   claudeModelPickerEnv,
   claudePickerSettings,
 } from './claude-picker.js';
-import {
-  codexExcludeNames,
-  extraExcludeNames,
-  keyAliasNames,
-  SNAPSHOT_EXCLUDE_OURS,
-  staleSnapshotDirs,
-} from './codex-env-policy.js';
 import { c } from './colors.js';
 import {
   headlessPromptIndex,
@@ -62,7 +55,6 @@ export {
 export { claudePickerSettings } from './claude-picker.js';
 
 const CLAUDE_CODE = 'claude-code';
-const CODEX = 'codex';
 
 const BY_ALIAS = new Map();
 for (const agent of AGENTS) {
@@ -324,12 +316,6 @@ export const RUNBOOK_ENV_DESCRIPTION = Object.freeze({
       description:
         'How many leading argv words came from the argv template; only those may hold {tempFile}.',
     },
-    {
-      name: 'SUBC_CODEX_SNAPSHOT_OFF',
-      value: '1 or unset',
-      description:
-        "Codex only: set when the user's own shell_environment_policy could not be read with certainty, so the codex runbook drops subc's exclude override and turns shell snapshots off.",
-    },
   ],
   per_harness: { 'claude-code': CLAUDE_PICKER_ENV_DESCRIPTION },
 });
@@ -353,56 +339,29 @@ export function runbookEnv(
   const keyName = agentKeyName(agent);
   const claude = agent.id === CLAUDE_CODE;
   const picker = claude ? claudeModelPickerEnv(model, models) : {};
-  const env = {
-    ...picker,
-    ...(profile?.values || {}),
-    ...process.env,
-    GATEWAY_URL: ctx.baseUrl,
-    API_KEY: apiKey,
-    ...(keyName ? { [keyName]: apiKey } : {}),
-    MODEL: model,
-    SUBCONSCIOUS_MODELS: models.join('\n'),
-    SUBC_MODEL_METADATA: JSON.stringify(entries),
-    ...(claude
-      ? {
-          SUBC_CLAUDE_SETTINGS: JSON.stringify(
-            claudePickerSettings(models, model),
-          ),
-        }
-      : {}),
-    PATH: augmentPath(extraDirs, binDir),
-  };
-  // The snapshot-policy plumbing is internal: stale values from the caller's
-  // environment never travel, and a codex launch gets fresh ones. A -c
-  // shell_environment_policy.exclude replaces every exclude list the user
-  // configured (Codex keeps exactly one: the user-level config.toml, its
-  // profile config files, and the project-scoped layers a trusted project
-  // adds), so the launch unions all of their names into its override, and
-  // flags a policy that cannot be read with certainty for the runbook,
-  // which then leaves their config alone and writes no snapshot.
-  // The launch env can also carry the key under names subc does not set
-  // (a wrapper, a custom alias), so every env name whose value equals the
-  // resolved key joins the override too — kept out of the snapshot, which
-  // is also the environment its shell commands rebuild, while staying in
-  // the Codex process environment.
-  delete env.SUBC_CODEX_USER_EXCLUDES;
-  delete env.SUBC_CODEX_SNAPSHOT_OFF;
-  if (agent.id === CODEX) {
-    const user = codexExcludeNames(env, env.HOME);
-    if (user.status === 'unparsable') env.SUBC_CODEX_SNAPSHOT_OFF = '1';
-    else {
-      const names = extraExcludeNames(SNAPSHOT_EXCLUDE_OURS, [
-        ...user.names,
-        ...keyAliasNames(env, apiKey),
-      ]);
-      if (names.length) {
-        env.SUBC_CODEX_USER_EXCLUDES = names
-          .map((name) => `,${JSON.stringify(name)}`)
-          .join('');
-      }
-    }
-  }
-  return applyClaudePickerCatalog(env, picker, models);
+  return applyClaudePickerCatalog(
+    {
+      ...picker,
+      ...(profile?.values || {}),
+      ...process.env,
+      GATEWAY_URL: ctx.baseUrl,
+      API_KEY: apiKey,
+      ...(keyName ? { [keyName]: apiKey } : {}),
+      MODEL: model,
+      SUBCONSCIOUS_MODELS: models.join('\n'),
+      SUBC_MODEL_METADATA: JSON.stringify(entries),
+      ...(claude
+        ? {
+            SUBC_CLAUDE_SETTINGS: JSON.stringify(
+              claudePickerSettings(models, model),
+            ),
+          }
+        : {}),
+      PATH: augmentPath(extraDirs, binDir),
+    },
+    picker,
+    models,
+  );
 }
 
 async function resolvedModelsForLaunch(profile, apiKey, selectedModel) {
@@ -583,16 +542,6 @@ async function launchAgent(agent, argv, profile, headless) {
   const rest = boundary < 0 ? subcRest : [...subcRest, ...argv.slice(boundary)];
   const apiKey = await requireApiKey(profile, agent);
   if (!apiKey) return 1;
-
-  // Snapshots from launches before the exclude guard can still hold the
-  // gateway key, readable by every other local user. The user is warned
-  // where they will see it — the launch they are already running.
-  if (agent.id === CODEX)
-    for (const { dir, count } of staleSnapshotDirs(process.env, apiKey)) {
-      console.error(
-        `  ${c.yellow}${count} old Codex shell snapshot file${count === 1 ? '' : 's'} in ${dir} still hold${count === 1 ? 's' : ''} your gateway key from earlier launches, and other local users can read ${count === 1 ? 'it' : 'them'}. Delete ${count === 1 ? 'it' : 'them'}: rm ${dir}/*.sh${c.reset}\n`,
-      );
-    }
 
   const binDir = await ensureInstalled(agent);
   await ensureMinimumVersion(agent, binDir, { mayPrompt: !headless });

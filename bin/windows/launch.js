@@ -10,13 +10,6 @@ import {
   takeFlags,
 } from '../agent-launch.js';
 import { claudePickerSettings } from '../claude-picker.js';
-import {
-  codexExcludeNames,
-  guardCodexPassthroughArgs,
-  keyAliasNames,
-  SNAPSHOT_EXCLUDE_OURS,
-  unionExclude,
-} from '../codex-env-policy.js';
 import { modelIds, positiveInteger } from '../launch-values.js';
 import { modelSupportsVision } from '../model-capabilities.js';
 import { defaults, origin, value, writeJson } from './common.js';
@@ -124,7 +117,7 @@ function splitSubagents(argv) {
   };
 }
 
-function codexConfig(env, file, user = codexExcludeNames(env)) {
+function codexConfig(env, file) {
   const config = {
     model: env.MODEL,
     model_provider: 'subconscious',
@@ -138,28 +131,18 @@ function codexConfig(env, file, user = codexExcludeNames(env)) {
     'model_providers.subconscious.stream_idle_timeout_ms': Number(
       env.CODEX_STREAM_IDLE_TIMEOUT_MS,
     ),
+    // Keeps the gateway key out of Codex shell snapshots, which a killed
+    // session leaves behind (openai/codex#30971); matches the runbook's
+    // exclude list. Windows has no run.sh version fallback: Codex has never
+    // written PowerShell snapshots, and any version that starts writing them
+    // honors the exclude list.
+    'shell_environment_policy.exclude': [
+      'SUBCONSCIOUS_API_KEY',
+      'CODEX_API_KEY',
+      'API_KEY',
+      'SUBC_API_KEY',
+    ],
   };
-  // Keeps the gateway key out of Codex shell snapshots, which a killed
-  // session leaves behind (openai/codex#30971); matches the runbook's
-  // exclude list. Windows has no run.sh version fallback: Codex has never
-  // written PowerShell snapshots, and any version that starts writing them
-  // honors the exclude list. A -c list replaces every exclude list the
-  // user configured — the user-level config.toml, its profile config
-  // files (<name>.config.toml), and the project-scoped layers a trusted
-  // project adds (Codex keeps exactly one) — so all of their names are
-  // unioned in; a policy that cannot be read with certainty is left
-  // alone, with snapshots off.
-  // The launch env can carry the key under names subc does not set (a
-  // wrapper, a custom alias), so every env name whose value equals the
-  // resolved key is unioned in too — kept out of the snapshot, which is
-  // also the environment its shell commands rebuild, while staying in the
-  // Codex process environment.
-  if (user.status === 'unparsable') config['features.shell_snapshot'] = false;
-  else
-    config['shell_environment_policy.exclude'] = unionExclude(
-      SNAPSHOT_EXCLUDE_OURS,
-      [...user.names, ...keyAliasNames(env, env.SUBCONSCIOUS_API_KEY)],
-    );
   if (env.CODEX_EXTERNAL_TOOLS !== 'true') {
     Object.assign(config, {
       'features.apps': false,
@@ -181,28 +164,6 @@ async function codexLaunch(agent, argv, env, tempRoot) {
     ],
   });
   const resolved = resolveAgentEnv(agent, resolveInputs(agent, env, values));
-  // The user's own policy layers, read once: the exclude override below is
-  // built from them, and so is the passthrough guard.
-  const user = codexExcludeNames(resolved);
-  // A user -c override of the snapshot policy in the passthrough args
-  // lands after subc's own -c words, where Codex keeps the last value for
-  // a key, so it would silently replace the exclude list keeping the
-  // gateway key out of shell snapshots (openai/codex#30971), or re-enable
-  // the snapshots the launch turned off. Their exclude names merge into
-  // the still-last word; anything unmergeable forces snapshots off.
-  const guardedRest = guardCodexPassthroughArgs(
-    rest,
-    user.status === 'unparsable'
-      ? null
-      : unionExclude(SNAPSHOT_EXCLUDE_OURS, [
-          ...user.names,
-          ...keyAliasNames(resolved, resolved.SUBCONSCIOUS_API_KEY),
-        ]),
-  );
-  // Internal snapshot-policy plumbing from the shared launch env never
-  // reaches Codex; this launch builds its own exclude override above.
-  delete resolved.SUBC_CODEX_USER_EXCLUDES;
-  delete resolved.SUBC_CODEX_SNAPSHOT_OFF;
   const context = positiveInteger(
     resolved.CODEX_CONTEXT_WINDOW,
     'context-window',
@@ -227,7 +188,7 @@ async function codexLaunch(agent, argv, env, tempRoot) {
   try {
     const file = path.join(dir, 'models.json');
     await writeJson(file, catalog);
-    const config = codexConfig(resolved, file, user);
+    const config = codexConfig(resolved, file);
     if (subagents)
       Object.assign(config, {
         'features.multi_agent': true,
@@ -244,7 +205,7 @@ async function codexLaunch(agent, argv, env, tempRoot) {
       args: [
         ...(subagents ? ['-y', '@openai/codex@0.132.0'] : []),
         ...args,
-        ...guardedRest,
+        ...rest,
       ],
       env: resolved,
       cleanup,

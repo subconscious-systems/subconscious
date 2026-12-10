@@ -41,55 +41,11 @@ subc_codex_version() {
     grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true
 }
 
-# The launcher read the user's own shell_environment_policy.exclude from
-# config.toml and unioned it into the exclude override the argv carries,
-# because Codex keeps one list and a -c list would replace theirs.
-# SUBC_CODEX_SNAPSHOT_OFF is its signal that the policy exists but could
-# not be read with certainty: the override is dropped here so the launch
-# leaves their config alone, and snapshots are turned off below instead, so
-# neither a hidden value of theirs nor the gateway key can be written. Only
-# template words are touched; a passthrough argument never is.
-if [[ "${SUBC_CODEX_SNAPSHOT_OFF:-}" == "1" ]]; then
-  rewritten=()
-  index=0
-  dropped=0
-  for word in "$@"; do
-    if
-      [[ $index -lt ${SUBC_TEMPLATE_WORDS:-0} ]] &&
-      [[ "$word" == shell_environment_policy.exclude=* ]]
-    then
-      dropped=1
-      # The value's own -c flag goes with it: a dangling flag would make
-      # Codex read the next word as its value and reject the launch.
-      count=${#rewritten[@]}
-      if
-        [[ $count -gt 0 ]] &&
-        [[ "${rewritten[$((count - 1))]}" == -c ]]
-      then
-        unset "rewritten[$((count - 1))]"
-      fi
-    else
-      rewritten+=("$word")
-    fi
-    index=$((index + 1))
-  done
-  set -- ${rewritten[@]+"${rewritten[@]}"}
-  if [[ $dropped -eq 1 ]]; then
-    SUBC_TEMPLATE_WORDS=$(( ${SUBC_TEMPLATE_WORDS:-0} - 2 ))
-  fi
-fi
-
 version="$(subc_codex_version)"
 # Fail closed: a version that cannot be read turns snapshots off too. A
 # wrapper can hide or reformat `codex --version`, and trusting an unread
 # version would let a pre-0.158 Codex write the key into its snapshots.
-# The dropped override above means SUBC_CODEX_SNAPSHOT_OFF needs the same
-# guard on every Codex version.
-if
-  [ -z "$version" ] ||
-  subc_version_lt "$version" "0.158.0" ||
-  [ "${SUBC_CODEX_SNAPSHOT_OFF:-}" = "1" ]
-then
+if [ -z "$version" ] || subc_version_lt "$version" "0.158.0"; then
   # Insert right after the binary word, where the template's own -c words
   # go; both inserted words are template words too, so the rewrite window
   # grows with them and the {tempFile} substitution still reaches the
@@ -97,10 +53,6 @@ then
   set -- "${1:?codex argv is empty}" -c features.shell_snapshot=false "${@:2}"
   SUBC_TEMPLATE_WORDS=$(( ${SUBC_TEMPLATE_WORDS:-0} + 2 ))
 fi
-
-# Internal snapshot-policy plumbing must not reach the Codex environment,
-# which its shell snapshots would persist.
-unset SUBC_CODEX_SNAPSHOT_OFF SUBC_CODEX_USER_EXCLUDES
 
 write_model_catalog() {
   local catalog_file="$1" model_id vision_fields index=0 multi_agent_json="null"
