@@ -140,6 +140,7 @@ function codexConfig(env, file) {
       'SUBCONSCIOUS_API_KEY',
       'CODEX_API_KEY',
       'API_KEY',
+      'SUBC_API_KEY',
     ],
   };
   if (env.CODEX_EXTERNAL_TOOLS !== 'true') {

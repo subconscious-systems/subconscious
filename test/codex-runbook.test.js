@@ -266,12 +266,14 @@ test('Codex keeps the gateway key out of its shell snapshots', async () => {
   // Codex writes every exported variable of its environment into
   // ~/.codex/shell_snapshots/*.sh, mode 644, and a killed session leaves the
   // file behind (openai/codex#30971). The exclude list names every variable
-  // the resolved gateway key can travel under, so none of them lands in the
-  // snapshot.
+  // subc itself gives the gateway key, so none of them lands in the snapshot.
+  // SUBC_API_KEY is included because the caller's environment often carries
+  // the key under that name too (the launch inherits it), and it reaches
+  // Codex even though subc never sets it.
   const args = await captureArgs();
   assert.ok(
     args.includes(
-      'shell_environment_policy.exclude=["SUBCONSCIOUS_API_KEY","CODEX_API_KEY","API_KEY"]',
+      'shell_environment_policy.exclude=["SUBCONSCIOUS_API_KEY","CODEX_API_KEY","API_KEY","SUBC_API_KEY"]',
     ),
     args.join(' '),
   );
@@ -279,23 +281,23 @@ test('Codex keeps the gateway key out of its shell snapshots', async () => {
 
 test('Codex receives the gateway key only as SUBCONSCIOUS_API_KEY', async () => {
   // Only SUBCONSCIOUS_API_KEY is read, through
-  // model_providers.subconscious.env_key. API_KEY and CODEX_API_KEY would do
-  // nothing but sit in the shell snapshot, so they never reach the process:
-  // runbookEnv sets both, and the runbook's env entries drop them again.
-  await captureCatalog();
+  // model_providers.subconscious.env_key. API_KEY, CODEX_API_KEY and
+  // SUBC_API_KEY would do nothing but sit in the shell snapshot, so they
+  // never reach the process: runbookEnv sets the first two, the caller's
+  // environment can carry all three, and the runbook's env entries drop
+  // them again.
+  await captureCatalog({ SUBC_API_KEY: 'sk-test' });
   const lines = (await fs.readFile(capturedEnv, 'utf8')).split('\n');
   assert.ok(
     lines.includes('SUBCONSCIOUS_API_KEY=sk-test'),
     'the gateway credential must still reach Codex',
   );
-  assert.ok(
-    !lines.some((line) => line.startsWith('API_KEY=')),
-    'API_KEY must not reach the Codex process',
-  );
-  assert.ok(
-    !lines.some((line) => line.startsWith('CODEX_API_KEY=')),
-    'CODEX_API_KEY must not reach the Codex process',
-  );
+  for (const name of ['API_KEY', 'CODEX_API_KEY', 'SUBC_API_KEY']) {
+    assert.ok(
+      !lines.some((line) => line.startsWith(`${name}=`)),
+      `${name} must not reach the Codex process`,
+    );
+  }
 });
 
 test('the launch still authenticates and compacts after the snapshot guard', async () => {

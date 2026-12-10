@@ -605,6 +605,7 @@ test('headless sends every harness to the given endpoint, key, and model', async
     const result = await runSubc([agent, 'headless', 'go', '--model', model], {
       SUBCONSCIOUS_BASE_URL: endpoint,
       SUBCONSCIOUS_API_KEY: 'sk-own-key',
+      SUBC_API_KEY: 'sk-own-key',
       SUBCONSCIOUS_MODEL: '',
       CLAUDE_GATEWAY_URL: 'http://127.0.0.1:9/somewhere-else',
       HEADLESS_ENV_FILE: envFile,
@@ -622,10 +623,12 @@ test('headless sends every harness to the given endpoint, key, and model', async
     );
     assert.equal(env.GATEWAY_URL, endpoint, agent);
     if (agent === 'codex') {
-      // Codex gets the key only as SUBCONSCIOUS_API_KEY; API_KEY would do
-      // nothing but sit in its shell snapshots (openai/codex#30971).
+      // Codex gets the key only as SUBCONSCIOUS_API_KEY; API_KEY and
+      // SUBC_API_KEY would do nothing but sit in its shell snapshots
+      // (openai/codex#30971).
       assert.equal(env.SUBCONSCIOUS_API_KEY, 'sk-own-key', agent);
       assert.equal(env.API_KEY, undefined, agent);
+      assert.equal(env.SUBC_API_KEY, undefined, agent);
     } else {
       assert.equal(env.API_KEY, 'sk-own-key', agent);
     }
