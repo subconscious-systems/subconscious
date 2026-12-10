@@ -323,7 +323,10 @@ test('an old Codex turns shell snapshots off entirely', async () => {
   // reformat `codex --version`, and trusting the read would let an old
   // Codex behind such a wrapper write the key into its snapshots.
   const guarded = await captureArgs({ FAKE_CODEX_VERSION: '0.143.0' });
-  assert.ok(guarded.includes('features.shell_snapshot=false'), guarded.join(' '));
+  assert.ok(
+    guarded.includes('features.shell_snapshot=false'),
+    guarded.join(' '),
+  );
   const unreadable = await captureArgs({ FAKE_CODEX_VERSION: 'unknown' });
   assert.ok(
     unreadable.includes('features.shell_snapshot=false'),
@@ -343,6 +346,132 @@ test('an old Codex turns shell snapshots off entirely', async () => {
       `${version} honors the exclude list and keeps snapshots: ${recent.join(' ')}`,
     );
   }
+});
+
+// The real `subc codex headless` launch against the stub codex, captured
+// through the full pipeline: cli.js builds the launch env — including the
+// user's own exclude list from CODEX_DIR/config.toml — the runbook rewrites
+// the argv, and the stub records what Codex finally receives. The
+// launchPlan-level tests above cannot see any of that, because subc's
+// runbookEnv step is what computes the policy plumbing.
+const cliPath = new URL('../bin/cli.js', import.meta.url).pathname;
+
+async function captureCliArgs(env = {}) {
+  const result = spawnSync(
+    process.execPath,
+    [cliPath, 'codex', 'headless', 'run a shell command'],
+    {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        PATH: `${testDir}:${process.env.PATH}`,
+        HOME: testDir,
+        SUBC_CONFIG_DIR: path.join(testDir, 'subc'),
+        SUBC_DISABLE_UPDATE_CHECK: '1',
+        GATEWAY_URL: 'https://gateway.example',
+        API_KEY: 'sk-test',
+        CODEX_API_KEY: 'sk-test',
+        SUBC_API_KEY: 'sk-test',
+        MODEL: 'subconscious/glm-5.3-marathon',
+        SUBCONSCIOUS_MODELS: 'subconscious/glm-5.3-marathon',
+        CODEX_DIR: path.join(testDir, '.codex'),
+        CAPTURED_ARGS: capturedArgs,
+        CAPTURED_ENV: capturedEnv,
+        ...env,
+      },
+    },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  return (await fs.readFile(capturedArgs, 'utf8')).split('\n').filter(Boolean);
+}
+
+test("the launch unions the user's own Codex exclude list", async () => {
+  // A -c shell_environment_policy.exclude replaces the user's own
+  // config.toml list (Codex keeps one), so without the union the launch
+  // would put the very values they hid into ~/.codex/shell_snapshots
+  // (openai/codex#30971). Their names ride along after subc's own.
+  const codexDir = path.join(testDir, 'user-config');
+  await fs.mkdir(codexDir, { recursive: true });
+  await fs.writeFile(
+    path.join(codexDir, 'config.toml'),
+    '[shell_environment_policy]\nexclude = ["MY_CUSTOM_VALUE"]\n',
+  );
+  const args = await captureCliArgs({ CODEX_DIR: codexDir });
+  assert.ok(
+    args.includes(
+      'shell_environment_policy.exclude=["SUBCONSCIOUS_API_KEY","CODEX_API_KEY","API_KEY","SUBC_API_KEY","MY_CUSTOM_VALUE"]',
+    ),
+    args.join(' '),
+  );
+  // A list across lines, with comments and a name subc already has: every
+  // new name arrives, and none is duplicated.
+  const multiline = path.join(testDir, 'user-config-multiline');
+  await fs.mkdir(multiline, { recursive: true });
+  await fs.writeFile(
+    path.join(multiline, 'config.toml'),
+    [
+      '# their own hides',
+      '[shell_environment_policy]',
+      'exclude = [',
+      '  "THEIR_FIRST",',
+      '  "THEIR_SECOND",  # trailing comment',
+      '  "SUBCONSCIOUS_API_KEY",',
+      ']',
+      '',
+    ].join('\n'),
+  );
+  const wide = await captureCliArgs({ CODEX_DIR: multiline });
+  assert.ok(
+    wide.includes(
+      'shell_environment_policy.exclude=["SUBCONSCIOUS_API_KEY","CODEX_API_KEY","API_KEY","SUBC_API_KEY","THEIR_FIRST","THEIR_SECOND"]',
+    ),
+    wide.join(' '),
+  );
+  // The plumbing never reaches the Codex process, and neither does the key
+  // under any other name.
+  const lines = (await fs.readFile(capturedEnv, 'utf8')).split('\n');
+  assert.ok(
+    !lines.some((line) => /^SUBC_CODEX_/.test(line)),
+    'internal policy plumbing must not reach Codex',
+  );
+  assert.ok(
+    !lines.some((line) => /^(API_KEY|CODEX_API_KEY|SUBC_API_KEY)=/.test(line)),
+    'the key must not reach Codex under any other name',
+  );
+});
+
+test('an unreadable user policy keeps their list and turns snapshots off', async () => {
+  // When the user's shell_environment_policy exists but cannot be read
+  // with certainty, the launch passes no exclude override at all — a -c
+  // list would replace theirs — and writes no snapshot instead, so neither
+  // a value they hid nor the gateway key can land in
+  // ~/.codex/shell_snapshots.
+  const codexDir = path.join(testDir, 'user-config-unreadable');
+  await fs.mkdir(codexDir, { recursive: true });
+  await fs.writeFile(
+    path.join(codexDir, 'config.toml'),
+    '[shell_environment_policy]\nexclude = ["A"\n',
+  );
+  const args = await captureCliArgs({ CODEX_DIR: codexDir });
+  assert.ok(
+    !args.some((arg) => arg.startsWith('shell_environment_policy.exclude=')),
+    args.join(' '),
+  );
+  assert.ok(args.includes('features.shell_snapshot=false'), args.join(' '));
+  // Every -c flag keeps its key=value word: a dangling flag would make real
+  // Codex read the next word as its value and reject the whole launch. The
+  // stub records argv words without parsing them, so check the pairing here.
+  assert.ok(
+    !args.some(
+      (arg, i) => arg === '-c' && !(args[i + 1] && args[i + 1].includes('=')),
+    ),
+    `a -c flag lost its value: ${args.join(' ')}`,
+  );
+  // The dropped pair shrank the template window and the inserted pair grew
+  // it; the {tempFile} substitution still has to reach the catalog flag.
+  const flag = args.find((arg) => arg.startsWith('model_catalog_json='));
+  assert.ok(flag, args.join(' '));
+  await fs.access(flag.slice('model_catalog_json='.length));
 });
 
 test('the Codex help tells users to delete old snapshot files', () => {

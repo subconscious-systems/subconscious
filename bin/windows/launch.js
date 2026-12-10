@@ -10,6 +10,11 @@ import {
   takeFlags,
 } from '../agent-launch.js';
 import { claudePickerSettings } from '../claude-picker.js';
+import {
+  codexUserExcludeNames,
+  SNAPSHOT_EXCLUDE_OURS,
+  unionExclude,
+} from '../codex-env-policy.js';
 import { modelIds, positiveInteger } from '../launch-values.js';
 import { modelSupportsVision } from '../model-capabilities.js';
 import { defaults, origin, value, writeJson } from './common.js';
@@ -131,18 +136,21 @@ function codexConfig(env, file) {
     'model_providers.subconscious.stream_idle_timeout_ms': Number(
       env.CODEX_STREAM_IDLE_TIMEOUT_MS,
     ),
-    // Keeps the gateway key out of Codex shell snapshots, which a killed
-    // session leaves behind (openai/codex#30971); matches the runbook's
-    // exclude list. Windows has no run.sh version fallback: Codex has never
-    // written PowerShell snapshots, and any version that starts writing them
-    // honors the exclude list.
-    'shell_environment_policy.exclude': [
-      'SUBCONSCIOUS_API_KEY',
-      'CODEX_API_KEY',
-      'API_KEY',
-      'SUBC_API_KEY',
-    ],
   };
+  // Keeps the gateway key out of Codex shell snapshots, which a killed
+  // session leaves behind (openai/codex#30971); matches the runbook's
+  // exclude list. Windows has no run.sh version fallback: Codex has never
+  // written PowerShell snapshots, and any version that starts writing them
+  // honors the exclude list. A -c list replaces the user's own config.toml
+  // exclude list (Codex keeps one), so their names are unioned in; a policy
+  // that cannot be read with certainty is left alone, with snapshots off.
+  const user = codexUserExcludeNames(env);
+  if (user.status === 'unparsable') config['features.shell_snapshot'] = false;
+  else
+    config['shell_environment_policy.exclude'] = unionExclude(
+      SNAPSHOT_EXCLUDE_OURS,
+      user.names,
+    );
   if (env.CODEX_EXTERNAL_TOOLS !== 'true') {
     Object.assign(config, {
       'features.apps': false,
@@ -164,6 +172,10 @@ async function codexLaunch(agent, argv, env, tempRoot) {
     ],
   });
   const resolved = resolveAgentEnv(agent, resolveInputs(agent, env, values));
+  // Internal snapshot-policy plumbing from the shared launch env never
+  // reaches Codex; this launch builds its own exclude override above.
+  delete resolved.SUBC_CODEX_USER_EXCLUDES;
+  delete resolved.SUBC_CODEX_SNAPSHOT_OFF;
   const context = positiveInteger(
     resolved.CODEX_CONTEXT_WINDOW,
     'context-window',

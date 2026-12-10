@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { nativeTargetName } from '../bin/tui.js';
 import { detectInstallTarget } from '../bin/update-check.js';
@@ -31,7 +31,13 @@ const env = {
   API_KEY: 'sk-test',
   MODEL: 'subconscious/glm-5.2',
   SUBCONSCIOUS_MODELS: 'subconscious/glm-5.2\ncustom/model',
+  // The codex launch reads the user's own config.toml under the codex home;
+  // an isolated one keeps the tests off the real ~/.codex.
+  CODEX_HOME: await fs.mkdtemp(path.join(os.tmpdir(), 'subc-win-codex-')),
 };
+after(async () => {
+  await fs.rm(env.CODEX_HOME, { recursive: true, force: true });
+});
 const hook = fileURLToPath(new URL('../bin/windows/hook.cjs', import.meta.url));
 const cli = fileURLToPath(new URL('../bin/cli.js', import.meta.url));
 const quiet = () => {};
@@ -414,6 +420,57 @@ test('Codex on Windows keeps the gateway key out of shell snapshots', async (t) 
   }
 });
 
+test("Codex on Windows unions the user's own exclude list", async (t) => {
+  // Parity with the runbook launch (openai/codex#30971): a -c exclude list
+  // replaces the user's own config.toml list — Codex keeps one — so their
+  // names are unioned in, and a policy that cannot be read with certainty
+  // is left alone with snapshots off instead.
+  const root = await temporary(t);
+  const home = path.join(root, 'codex-home');
+  await fs.mkdir(home, { recursive: true });
+  await fs.writeFile(
+    path.join(home, 'config.toml'),
+    '[shell_environment_policy]\nexclude = ["MY_CUSTOM_VALUE"]\n',
+  );
+  const union = await windowsLaunch(
+    'codex',
+    [],
+    { ...env, CODEX_HOME: home },
+    { tempRoot: root },
+  );
+  t.after(union.cleanup);
+  assert.ok(
+    union.args.includes(
+      'shell_environment_policy.exclude=["SUBCONSCIOUS_API_KEY","CODEX_API_KEY","API_KEY","SUBC_API_KEY","MY_CUSTOM_VALUE"]',
+    ),
+    union.args.join(' '),
+  );
+  await fs.writeFile(
+    path.join(home, 'config.toml'),
+    '[shell_environment_policy]\nexclude = ["A"\n',
+  );
+  const off = await windowsLaunch(
+    'codex',
+    [],
+    { ...env, CODEX_HOME: home },
+    { tempRoot: root },
+  );
+  t.after(off.cleanup);
+  assert.ok(
+    !off.args.some((arg) =>
+      arg.startsWith('shell_environment_policy.exclude='),
+    ),
+    off.args.join(' '),
+  );
+  assert.ok(
+    off.args.includes('features.shell_snapshot=false'),
+    off.args.join(' '),
+  );
+  // The runbook-style plumbing never reaches the process.
+  assert.equal(off.env.SUBC_CODEX_USER_EXCLUDES, undefined);
+  assert.equal(off.env.SUBC_CODEX_SNAPSHOT_OFF, undefined);
+});
+
 test('invalid Codex flags cannot leave temp files', async (t) => {
   const root = await temporary(t);
   await assert.rejects(
@@ -649,7 +706,15 @@ test('malformed hook configuration is rejected without overwriting any file', as
   await writeJson(file, { hooks: { PreCompact: 'invalid' } });
   const before = await fs.readFile(file, 'utf8');
   await assert.rejects(
-    windowsSetup('codex', 'install', [], env, { home, log: quiet }),
+    windowsSetup(
+      'codex',
+      'install',
+      [],
+      // The hooks live in the temporary home's .codex, so point the codex
+      // home there, not at the fixture's isolated launch home.
+      { ...env, CODEX_HOME: path.join(home, '.codex') },
+      { home, log: quiet },
+    ),
     /must be an array/,
   );
   assert.equal(await fs.readFile(file, 'utf8'), before);
@@ -757,7 +822,15 @@ for (const action of ['install', 'uninstall'])
     await writeJson(path.join(dir, 'subconscious-windows.json'), {});
     await fs.mkdir(path.join(dir, 'hooks'), { recursive: true });
     await fs.writeFile(path.join(dir, 'hooks', 'subconscious-hook.cjs'), '');
-    await windowsSetup('codex', action, [], env, { home, log: quiet });
+    await windowsSetup(
+      'codex',
+      action,
+      [],
+      // The hooks live in the temporary home's .codex, so point the codex
+      // home there, not at the fixture's isolated launch home.
+      { ...env, CODEX_HOME: dir },
+      { home, log: quiet },
+    );
     assert.deepEqual(
       JSON.parse(await fs.readFile(path.join(dir, 'hooks.json'), 'utf8')),
       { hooks: user },
