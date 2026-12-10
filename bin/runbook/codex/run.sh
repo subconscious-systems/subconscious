@@ -21,24 +21,37 @@ source "${SCRIPT_DIR}/../lib.sh"
 # applies that exclude list to snapshots only since 0.158.0
 # (openai/codex#48099); on older versions the snapshot would still capture
 # SUBCONSCIOUS_API_KEY, so the snapshot feature is turned off there instead:
-# no snapshot, nothing to leak. A version that cannot be read at all is
-# treated like an old one, so a wrapper hiding `codex --version` cannot
-# silently re-enable snapshots.
+# no snapshot, nothing to leak. A pre-release such as 0.158.0-rc.2 sorts
+# before the release by semver and is cut from before the fix, so it counts
+# as old too. A version that cannot be read at all is treated like an old
+# one, so a wrapper hiding `codex --version` cannot silently re-enable
+# snapshots.
 
-# True when version $1 sorts strictly before $2, both x.y.z.
+# True when version $1 sorts strictly before $2 by semver, both x.y.z with an
+# optional -prerelease suffix. A pre-release sorts before its own release;
+# the gate never compares two pre-releases, so their mutual order is not
+# needed here.
 subc_version_lt() {
   local a="$1" b="$2" IFS='.'
-  set -- $a
+  local a_core="${a%%-*}" b_core="${b%%-*}"
+  set -- $a_core
   local a1=$((10#$1)) a2=$((10#$2)) a3=$((10#$3))
-  set -- $b
-  [ $((a1 * 1000000 + a2 * 1000 + a3)) -lt $((10#$1 * 1000000 + 10#$2 * 1000 + 10#$3)) ]
+  set -- $b_core
+  local n=$((a1 * 1000000 + a2 * 1000 + a3))
+  local m=$((10#$1 * 1000000 + 10#$2 * 1000 + 10#$3))
+  if [ "$n" -eq "$m" ]; then
+    [ "$a_core" != "$a" ] && [ "$b_core" = "$b" ]
+    return
+  fi
+  [ "$n" -lt "$m" ]
 }
 
-# The installed Codex version, or empty when it cannot be read. The probe
-# reads no stdin, so a headless caller's input is left for the agent.
+# The installed Codex version, pre-release suffix included, or empty when it
+# cannot be read. The probe reads no stdin, so a headless caller's input is
+# left for the agent.
 subc_codex_version() {
   codex --version </dev/null 2>/dev/null |
-    grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true
+    grep -oE '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?' | head -n 1 || true
 }
 
 version="$(subc_codex_version)"

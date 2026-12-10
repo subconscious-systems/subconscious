@@ -322,17 +322,24 @@ test('an old Codex turns shell snapshots off entirely', async () => {
   // cannot be read fails closed the same way: a wrapper can hide or
   // reformat `codex --version`, and trusting the read would let an old
   // Codex behind such a wrapper write the key into its snapshots.
-  const guarded = await captureArgs({ FAKE_CODEX_VERSION: '0.143.0' });
-  assert.ok(
-    guarded.includes('features.shell_snapshot=false'),
-    guarded.join(' '),
-  );
+  // A pre-release such as 0.158.0-rc.2 sorts before 0.158.0 by semver and is
+  // cut from before the fix, so it is guarded like an old version instead of
+  // passing as the release it builds toward.
+  const guarded = [];
+  for (const version of ['0.143.0', '0.158.0-beta.1', '0.158.0-rc.2']) {
+    const args = await captureArgs({ FAKE_CODEX_VERSION: version });
+    assert.ok(
+      args.includes('features.shell_snapshot=false'),
+      `${version} must turn snapshots off: ${args.join(' ')}`,
+    );
+    guarded.push(args);
+  }
   const unreadable = await captureArgs({ FAKE_CODEX_VERSION: 'unknown' });
   assert.ok(
     unreadable.includes('features.shell_snapshot=false'),
     unreadable.join(' '),
   );
-  for (const args of [guarded, unreadable]) {
+  for (const args of [...guarded, unreadable]) {
     // The inserted words are template words, so the {tempFile} substitution
     // still has to reach the catalog flag past them.
     const flag = args.find((arg) => arg.startsWith('model_catalog_json='));
