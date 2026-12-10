@@ -29,7 +29,7 @@
   },
   "help": {
     "usage": "subc [-p NAME] codex [help|install|status|uninstall] [Codex arguments...]",
-    "behavior": "Launches Codex with a temporary Subconscious provider catalog and writes nothing persistent. install and uninstall remove the compaction hooks that older subc versions merged into ~/.codex/hooks.json and keep your own hooks.",
+    "behavior": "Launches Codex with a temporary Subconscious provider catalog and writes nothing persistent. install and uninstall remove the compaction hooks that older subc versions merged into ~/.codex/hooks.json and keep your own hooks. The gateway key is kept out of Codex shell snapshots; delete old files in ~/.codex/shell_snapshots if earlier launches wrote them.",
     "options": [
       ["help", "Show this help"],
       ["install", "Remove hooks that older subc versions installed"],
@@ -187,6 +187,18 @@
       "name": "SUBCONSCIOUS_GATEWAY_URL",
       "value": "{baseUrl}",
       "description": "Gateway origin. No subc-installed file reads it; it matches the launch env of the other agents."
+    },
+    {
+      "name": "CODEX_API_KEY",
+      "value": "",
+      "optional": true,
+      "description": "Never exported: the resolved credential already went into SUBCONSCIOUS_API_KEY above, and Codex persists every exported variable of its environment into its shell snapshots (openai/codex#30971)."
+    },
+    {
+      "name": "API_KEY",
+      "value": "",
+      "optional": true,
+      "description": "Never exported, for the same reason: Codex needs only SUBCONSCIOUS_API_KEY. Keep this entry last; the {apiKey} entries above read the key first."
     }
   ],
   "config": [
@@ -224,6 +236,14 @@
       "value": "disabled",
       "lifetime": "launch",
       "description": "Keeps hosted web search, which the gateway cannot run, out of requests."
+    },
+    {
+      "kind": "cli-config",
+      "name": "shell_environment_policy.exclude",
+      "value": "[\"SUBCONSCIOUS_API_KEY\",\"CODEX_API_KEY\",\"API_KEY\"]",
+      "lifetime": "launch",
+      "description": "Keeps the gateway key out of Codex shell snapshots; see openai/codex#30971.",
+      "note": "Codex writes every exported variable of its environment into ~/.codex/shell_snapshots/*.sh, mode 644, and a killed session leaves the file behind. It applies the exclude list to snapshots only since 0.158.0 (openai/codex#48099); on older versions run.sh passes features.shell_snapshot=false instead. A -c exclude list replaces a user's own config.toml exclude list for this launch."
     },
     {
       "kind": "cli-config",

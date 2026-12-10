@@ -209,6 +209,7 @@ test('every headless agent runs exactly this argv and stdin', () => {
     'model_catalog_json={tempFile}',
     'model_reasoning_effort=max',
     'web_search=disabled',
+    'shell_environment_policy.exclude=["SUBCONSCIOUS_API_KEY","CODEX_API_KEY","API_KEY"]',
     'features.apps=false',
     'features.plugins=false',
     'apps._default.enabled=false',

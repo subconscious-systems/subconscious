@@ -621,7 +621,14 @@ test('headless sends every harness to the given endpoint, key, and model', async
         ]),
     );
     assert.equal(env.GATEWAY_URL, endpoint, agent);
-    assert.equal(env.API_KEY, 'sk-own-key', agent);
+    if (agent === 'codex') {
+      // Codex gets the key only as SUBCONSCIOUS_API_KEY; API_KEY would do
+      // nothing but sit in its shell snapshots (openai/codex#30971).
+      assert.equal(env.SUBCONSCIOUS_API_KEY, 'sk-own-key', agent);
+      assert.equal(env.API_KEY, undefined, agent);
+    } else {
+      assert.equal(env.API_KEY, 'sk-own-key', agent);
+    }
     assert.equal(env.MODEL, model, agent);
     if (agent === 'claude') {
       assert.equal(env.ANTHROPIC_BASE_URL, endpoint);

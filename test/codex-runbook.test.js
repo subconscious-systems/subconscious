@@ -16,6 +16,7 @@ const fakeCodex = path.join(testDir, 'codex');
 const capturedCatalog = path.join(testDir, 'catalog.json');
 
 const capturedArgs = path.join(testDir, 'args.txt');
+const capturedEnv = path.join(testDir, 'env.txt');
 const setupEnv = {
   ...process.env,
   HOME: testDir,
@@ -27,8 +28,15 @@ const setupEnv = {
 await fs.writeFile(
   fakeCodex,
   `#!/bin/sh
+# The runbook probes the installed Codex version before it execs codex; a
+# probe prints only the version and touches no capture file.
+if [ "$1" = "--version" ]; then
+  printf 'codex-cli %s\\n' "\${FAKE_CODEX_VERSION:-0.175.0}"
+  exit 0
+fi
 # Recording the argv is optional: tests that only care about the catalog do not
 # set CAPTURED_ARGS, and the stub must not fail them.
+[ -n "$CAPTURED_ENV" ] && env >"$CAPTURED_ENV"
 [ -n "$CAPTURED_ARGS" ] && : > "$CAPTURED_ARGS"
 for arg in "$@"; do
   [ -n "$CAPTURED_ARGS" ] && printf '%s\\n' "$arg" >> "$CAPTURED_ARGS"
@@ -81,6 +89,8 @@ test('Codex advertises image input for DeepSeek V4.1 only, selected or in the pi
 
 // Runs the runbook against the stub `codex` above and returns the model catalog
 // it generated. `env` overrides are layered on top of the shared defaults.
+// CODEX_API_KEY mirrors what runbookEnv always sets for the agent's own key
+// name, so the stub sees the same launch a real subc codex builds.
 async function captureCatalog(env = {}) {
   const result = runSync(
     launchCommand('codex', {
@@ -89,10 +99,12 @@ async function captureCatalog(env = {}) {
         PATH: `${testDir}:${process.env.PATH}`,
         GATEWAY_URL: 'https://gateway.example',
         API_KEY: 'sk-test',
+        CODEX_API_KEY: 'sk-test',
         MODEL: 'subconscious/glm-5.3-marathon',
         CODEX_DIR: path.join(testDir, '.codex'),
         CAPTURED_CATALOG: capturedCatalog,
         CAPTURED_ARGS: capturedArgs,
+        CAPTURED_ENV: capturedEnv,
         ...env,
       },
     }),
@@ -248,6 +260,73 @@ test('CODEX_STREAM_IDLE_TIMEOUT_MS overrides the stream idle timeout', async () 
     ),
     args.join(' '),
   );
+});
+
+test('Codex keeps the gateway key out of its shell snapshots', async () => {
+  // Codex writes every exported variable of its environment into
+  // ~/.codex/shell_snapshots/*.sh, mode 644, and a killed session leaves the
+  // file behind (openai/codex#30971). The exclude list names every variable
+  // the resolved gateway key can travel under, so none of them lands in the
+  // snapshot.
+  const args = await captureArgs();
+  assert.ok(
+    args.includes(
+      'shell_environment_policy.exclude=["SUBCONSCIOUS_API_KEY","CODEX_API_KEY","API_KEY"]',
+    ),
+    args.join(' '),
+  );
+});
+
+test('Codex receives the gateway key only as SUBCONSCIOUS_API_KEY', async () => {
+  // Only SUBCONSCIOUS_API_KEY is read, through
+  // model_providers.subconscious.env_key. API_KEY and CODEX_API_KEY would do
+  // nothing but sit in the shell snapshot, so they never reach the process:
+  // runbookEnv sets both, and the runbook's env entries drop them again.
+  await captureCatalog();
+  const lines = (await fs.readFile(capturedEnv, 'utf8')).split('\n');
+  assert.ok(
+    lines.includes('SUBCONSCIOUS_API_KEY=sk-test'),
+    'the gateway credential must still reach Codex',
+  );
+  assert.ok(
+    !lines.some((line) => line.startsWith('API_KEY=')),
+    'API_KEY must not reach the Codex process',
+  );
+  assert.ok(
+    !lines.some((line) => line.startsWith('CODEX_API_KEY=')),
+    'CODEX_API_KEY must not reach the Codex process',
+  );
+});
+
+test('the launch still authenticates and compacts after the snapshot guard', async () => {
+  const args = await captureArgs();
+  assert.ok(
+    args.includes('model_providers.subconscious.env_key=SUBCONSCIOUS_API_KEY'),
+    args.join(' '),
+  );
+  const catalog = JSON.parse(await fs.readFile(capturedCatalog, 'utf8'));
+  assert.equal(
+    catalog.models[0].auto_compact_token_limit,
+    4500000,
+    'the compaction threshold must still be written into the catalog',
+  );
+});
+
+test('the Codex help tells users to delete old snapshot files', () => {
+  // Earlier launches could write the gateway key into
+  // ~/.codex/shell_snapshots; users have to remove those files themselves.
+  const cli = new URL('../bin/cli.js', import.meta.url).pathname;
+  const result = spawnSync(process.execPath, [cli, 'codex', 'help'], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      HOME: testDir,
+      SUBC_CONFIG_DIR: path.join(testDir, 'subc'),
+      SUBC_DISABLE_UPDATE_CHECK: '1',
+    },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /shell_snapshots/);
 });
 
 test('Codex launch no longer pins a legacy Codex for subagents', async () => {
