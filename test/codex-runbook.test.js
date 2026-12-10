@@ -318,14 +318,24 @@ test('an old Codex turns shell snapshots off entirely', async () => {
   // Codex applies shell_environment_policy.exclude to snapshots only since
   // 0.158.0 (openai/codex#48099). On older versions the exclude list would
   // not keep the key out of ~/.codex/shell_snapshots, so subc writes no
-  // snapshot at all there instead (openai/codex#30971).
-  const old = await captureArgs({ FAKE_CODEX_VERSION: '0.143.0' });
-  assert.ok(old.includes('features.shell_snapshot=false'), old.join(' '));
-  // The inserted words are template words, so the {tempFile} substitution
-  // still has to reach the catalog flag past them.
-  const flag = old.find((arg) => arg.startsWith('model_catalog_json='));
-  assert.ok(flag, old.join(' '));
-  await fs.access(flag.slice('model_catalog_json='.length));
+  // snapshot at all there instead (openai/codex#30971). A version that
+  // cannot be read fails closed the same way: a wrapper can hide or
+  // reformat `codex --version`, and trusting the read would let an old
+  // Codex behind such a wrapper write the key into its snapshots.
+  const guarded = await captureArgs({ FAKE_CODEX_VERSION: '0.143.0' });
+  assert.ok(guarded.includes('features.shell_snapshot=false'), guarded.join(' '));
+  const unreadable = await captureArgs({ FAKE_CODEX_VERSION: 'unknown' });
+  assert.ok(
+    unreadable.includes('features.shell_snapshot=false'),
+    unreadable.join(' '),
+  );
+  for (const args of [guarded, unreadable]) {
+    // The inserted words are template words, so the {tempFile} substitution
+    // still has to reach the catalog flag past them.
+    const flag = args.find((arg) => arg.startsWith('model_catalog_json='));
+    assert.ok(flag, args.join(' '));
+    await fs.access(flag.slice('model_catalog_json='.length));
+  }
   for (const version of ['0.158.0', '0.175.0']) {
     const recent = await captureArgs({ FAKE_CODEX_VERSION: version });
     assert.ok(

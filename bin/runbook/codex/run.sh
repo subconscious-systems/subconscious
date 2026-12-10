@@ -17,10 +17,13 @@ source "${SCRIPT_DIR}/../lib.sh"
 # ~/.codex/shell_snapshots/*.sh, mode 644, and a killed session leaves the
 # file behind (openai/codex#30971). subc already keeps the gateway key out of
 # that file by data: the launch passes shell_environment_policy.exclude, and
-# API_KEY and CODEX_API_KEY never reach the process. Codex applies that
-# exclude list to snapshots only since 0.158.0 (openai/codex#48099); on older
-# versions the snapshot would still capture SUBCONSCIOUS_API_KEY, so the
-# snapshot feature is turned off there instead: no snapshot, nothing to leak.
+# API_KEY, CODEX_API_KEY and SUBC_API_KEY never reach the process. Codex
+# applies that exclude list to snapshots only since 0.158.0
+# (openai/codex#48099); on older versions the snapshot would still capture
+# SUBCONSCIOUS_API_KEY, so the snapshot feature is turned off there instead:
+# no snapshot, nothing to leak. A version that cannot be read at all is
+# treated like an old one, so a wrapper hiding `codex --version` cannot
+# silently re-enable snapshots.
 
 # True when version $1 sorts strictly before $2, both x.y.z.
 subc_version_lt() {
@@ -39,7 +42,10 @@ subc_codex_version() {
 }
 
 version="$(subc_codex_version)"
-if [ -n "$version" ] && subc_version_lt "$version" "0.158.0"; then
+# Fail closed: a version that cannot be read turns snapshots off too. A
+# wrapper can hide or reformat `codex --version`, and trusting an unread
+# version would let a pre-0.158 Codex write the key into its snapshots.
+if [ -z "$version" ] || subc_version_lt "$version" "0.158.0"; then
   # Insert right after the binary word, where the template's own -c words
   # go; both inserted words are template words too, so the rewrite window
   # grows with them and the {tempFile} substitution still reaches the
