@@ -390,6 +390,29 @@ test('Codex uses a temporary catalog, native argv and opt-in external tools/suba
   assert.deepEqual(await fs.readdir(root), []);
 });
 
+test('Codex on Windows keeps the gateway key out of shell snapshots', async (t) => {
+  // Parity with the runbook launch (openai/codex#30971): the exclude list
+  // names every variable the resolved key can travel under, and only
+  // SUBCONSCIOUS_API_KEY reaches the process.
+  const root = await temporary(t);
+  const spec = await windowsLaunch(
+    'codex',
+    [],
+    { ...env, CODEX_API_KEY: 'sk-test' },
+    { tempRoot: root },
+  );
+  t.after(spec.cleanup);
+  assert.ok(
+    spec.args.includes(
+      'shell_environment_policy.exclude=["SUBCONSCIOUS_API_KEY","CODEX_API_KEY","API_KEY"]',
+    ),
+    spec.args.join(' '),
+  );
+  assert.equal(spec.env.SUBCONSCIOUS_API_KEY, 'sk-test');
+  assert.equal(spec.env.API_KEY, undefined);
+  assert.equal(spec.env.CODEX_API_KEY, undefined);
+});
+
 test('invalid Codex flags cannot leave temp files', async (t) => {
   const root = await temporary(t);
   await assert.rejects(

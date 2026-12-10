@@ -131,6 +131,16 @@ function codexConfig(env, file) {
     'model_providers.subconscious.stream_idle_timeout_ms': Number(
       env.CODEX_STREAM_IDLE_TIMEOUT_MS,
     ),
+    // Keeps the gateway key out of Codex shell snapshots, which a killed
+    // session leaves behind (openai/codex#30971); matches the runbook's
+    // exclude list. Windows has no run.sh version fallback: Codex has never
+    // written PowerShell snapshots, and any version that starts writing them
+    // honors the exclude list.
+    'shell_environment_policy.exclude': [
+      'SUBCONSCIOUS_API_KEY',
+      'CODEX_API_KEY',
+      'API_KEY',
+    ],
   };
   if (env.CODEX_EXTERNAL_TOOLS !== 'true') {
     Object.assign(config, {
