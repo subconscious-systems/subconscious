@@ -289,6 +289,51 @@ test('codexExcludeNames reads every config.toml layer Codex might apply', async 
   );
 });
 
+test('codexExcludeNames reads profile config files, failing closed on one it cannot parse', async (t) => {
+  // A profile config file (<name>.config.toml) is a full config Codex loads
+  // from the codex home when that profile is selected (verified on
+  // codex-cli 0.166.0, which reports a [shell_environment_policy] error in
+  // the file), so its exclude list is a layer a -c override would replace.
+  // subc cannot know which profile a launch selects — the passthrough args
+  // or the user's own config choose it — so every profile file is unioned.
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'subc-env-policy-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const dir = path.join(root, 'codex-home');
+  await fs.mkdir(dir, { recursive: true });
+
+  assert.deepEqual(codexExcludeNames({ CODEX_HOME: dir }, root, root), {
+    status: 'ok',
+    names: [],
+  });
+
+  await fs.writeFile(
+    path.join(dir, 'work.config.toml'),
+    '[shell_environment_policy]\nexclude = ["P1"]\n',
+  );
+  // Profile files are read sorted, after config.toml; duplicates are
+  // removed later, when the names join subc's own list.
+  await fs.writeFile(
+    path.join(dir, 'personal.config.toml'),
+    '[shell_environment_policy]\nexclude = ["P2"]\n',
+  );
+  assert.deepEqual(codexExcludeNames({ CODEX_HOME: dir }, root, root), {
+    status: 'ok',
+    names: ['P2', 'P1'],
+  });
+
+  // A profile file whose policy cannot be read with certainty fails closed
+  // for the whole launch, like any other layer: an unread profile could be
+  // the selected one, and its hidden names must not be un-hidden.
+  await fs.writeFile(
+    path.join(dir, 'broken.config.toml'),
+    '[shell_environment_policy]\nexclude = ["P3"\n',
+  );
+  assert.equal(
+    codexExcludeNames({ CODEX_HOME: dir }, root, root).status,
+    'unparsable',
+  );
+});
+
 test('staleSnapshotDirs reports snapshot files still holding the key', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'subc-env-policy-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));

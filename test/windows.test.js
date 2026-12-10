@@ -454,6 +454,27 @@ test("Codex on Windows unions the user's own exclude list", async (t) => {
     ),
     union.args.join(' '),
   );
+  // A profile config file is a layer too: Codex loads
+  // $CODEX_HOME/<name>.config.toml for the selected profile and honors its
+  // [shell_environment_policy], and subc cannot know which profile (if
+  // any) the launch selects, so every profile file's names ride along.
+  await fs.writeFile(
+    path.join(home, 'work.config.toml'),
+    '[shell_environment_policy]\nexclude = ["PROFILE_SECRET"]\n',
+  );
+  const profiled = await windowsLaunch(
+    'codex',
+    [],
+    { ...env, CODEX_HOME: home },
+    { tempRoot: root },
+  );
+  t.after(profiled.cleanup);
+  assert.ok(
+    profiled.args.includes(
+      'shell_environment_policy.exclude=["SUBCONSCIOUS_API_KEY","CODEX_API_KEY","API_KEY","SUBC_API_KEY","MY_CUSTOM_VALUE","PROFILE_SECRET"]',
+    ),
+    profiled.args.join(' '),
+  );
   await fs.writeFile(
     path.join(home, 'config.toml'),
     '[shell_environment_policy]\nexclude = ["A"\n',

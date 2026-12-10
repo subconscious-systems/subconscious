@@ -493,6 +493,23 @@ test("the launch unions the user's own Codex exclude list", async () => {
     ),
     wide.join(' '),
   );
+  // A profile config file is a layer too: Codex loads
+  // $CODEX_HOME/<name>.config.toml for the selected profile and honors its
+  // [shell_environment_policy], and subc cannot know which profile (if any)
+  // the passthrough args select, so every profile file's names ride along.
+  const profileHome = path.join(testDir, 'user-config-profile');
+  await fs.mkdir(profileHome, { recursive: true });
+  await fs.writeFile(
+    path.join(profileHome, 'work.config.toml'),
+    '[shell_environment_policy]\nexclude = ["PROFILE_SECRET"]\n',
+  );
+  const withProfile = await captureCliArgs({ CODEX_DIR: profileHome });
+  assert.ok(
+    withProfile.includes(
+      'shell_environment_policy.exclude=["SUBCONSCIOUS_API_KEY","CODEX_API_KEY","API_KEY","SUBC_API_KEY","PROFILE_SECRET"]',
+    ),
+    withProfile.join(' '),
+  );
   // The plumbing never reaches the Codex process, and neither does the key
   // under any other name.
   const lines = (await fs.readFile(capturedEnv, 'utf8')).split('\n');

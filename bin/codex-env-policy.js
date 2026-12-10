@@ -9,23 +9,25 @@
 // no override at all and turns snapshots off instead, leaving the policy
 // untouched.
 //
-// The layers: the user-level config.toml under the Codex home — CODEX_HOME
-// is the variable Codex documents, and subc's own tooling prints CODEX_DIR,
-// so when they disagree every candidate is read, because an extra unioned
-// list only narrows the snapshot further while trusting the wrong
-// candidate could drop names Codex is hiding — and the project-scoped
-// .codex/config.toml layers Codex loads for a trusted project (it walks
-// from the project root down to the working directory; subc cannot know
-// whether Codex trusts the project, so every layer it can find is unioned
-// the same way).
+// The layers: the user-level config.toml and profile config files under the
+// Codex home — CODEX_HOME is the variable Codex documents, and subc's own
+// tooling prints CODEX_DIR, so when they disagree every candidate is read,
+// because an extra unioned list only narrows the snapshot further while
+// trusting the wrong candidate could drop names Codex is hiding — and the
+// project-scoped .codex/config.toml layers Codex loads for a trusted
+// project (it walks from the project root down to the working directory;
+// subc cannot know whether Codex trusts the project, so every layer it can
+// find is unioned the same way).
 //
-// Codex profiles cannot configure this policy: ConfigProfile has a fixed
-// field set that forbids unknown keys (openai/codex,
-// codex-rs/config/src/profile_toml.rs), so only the top-level
-// [shell_environment_policy] section and the dotted top-level key
-// shell_environment_policy.exclude are read here. The inline-table form
-// of the same policy is not read: it fails closed (no override, snapshots
-// off), because its exclude could hide names this reader cannot see.
+// Profile config files are a layer too: Codex loads <name>.config.toml from
+// the Codex home when a profile is selected (a --profile passthrough arg or
+// the profile key in config.toml picks it), and a [shell_environment_policy]
+// section there is honored — verified on codex-cli 0.166.0, which reports a
+// config error in p.config.toml naming the section. subc cannot know which
+// profile a launch selects, so every profile file in every layer directory
+// is read and unioned like any other layer. The inline-table form of the
+// same policy is not read: it fails closed (no override, snapshots off),
+// because its exclude could hide names this reader cannot see.
 // Patterns may carry the wildcards * and ? (EnvironmentVariablePattern),
 // so names are kept verbatim.
 
@@ -375,12 +377,35 @@ export function projectCodexConfigDirs(cwd = process.cwd()) {
 }
 
 /**
+ * Every config file in a layer directory Codex might apply: config.toml,
+ * plus one <name>.config.toml per profile. A profile config file is a full
+ * config Codex loads from the Codex home when that profile is selected, and
+ * its [shell_environment_policy] is honored, so a -c exclude list replaces
+ * it like any other layer. subc cannot know which profile (if any) a launch
+ * selects — the passthrough args and the user's config choose it — so every
+ * profile file is read; an extra unioned name only narrows the snapshot
+ * further. Profile files are sorted after config.toml for a stable order.
+ */
+function configLayersIn(dir) {
+  const files = [path.join(dir, 'config.toml')];
+  let entries;
+  try {
+    entries = readdirSync(dir);
+  } catch {
+    return files;
+  }
+  for (const entry of entries.sort())
+    if (entry.endsWith('.config.toml')) files.push(path.join(dir, entry));
+  return files;
+}
+
+/**
  * The exclude names a subc codex launch must preserve: the user-level
- * config.toml under the Codex home plus the project-scoped layers, all
- * unioned. A layer whose policy exists but cannot be read with certainty
- * makes the whole result unparsable, so the launch fails closed: no
- * override, snapshots off, every config file untouched. A missing layer
- * carries no policy of this kind.
+ * config.toml and profile config files under the Codex home plus the
+ * project-scoped layers, all unioned. A layer whose policy exists but
+ * cannot be read with certainty makes the whole result unparsable, so the
+ * launch fails closed: no override, snapshots off, every config file
+ * untouched. A missing layer carries no policy of this kind.
  */
 export function codexExcludeNames(
   env,
@@ -392,15 +417,17 @@ export function codexExcludeNames(
     ...new Set([...codexConfigDirs(env, home), ...projectCodexConfigDirs(cwd)]),
   ];
   for (const dir of dirs) {
-    let text;
-    try {
-      text = readFileSync(path.join(dir, 'config.toml'), 'utf8');
-    } catch {
-      continue;
+    for (const file of configLayersIn(dir)) {
+      let text;
+      try {
+        text = readFileSync(file, 'utf8');
+      } catch {
+        continue;
+      }
+      const parsed = parseShellEnvironmentExclude(text);
+      if (parsed.status === 'unparsable') return parsed;
+      names.push(...parsed.names);
     }
-    const parsed = parseShellEnvironmentExclude(text);
-    if (parsed.status === 'unparsable') return parsed;
-    names.push(...parsed.names);
   }
   return { status: 'ok', names };
 }
