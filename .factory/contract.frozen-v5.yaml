@@ -1,0 +1,294 @@
+{
+  "schemaVersion": "contract/v0",
+  "ticket": "SUBCON-957",
+  "size": "full",
+  "goal": "A subc codex launch never writes the gateway API key into a Codex shell snapshot, and never un-hides a value the user's own Codex policy excludes.",
+  "problem": "Every subc codex launch passes the gateway key to the Codex process as API_KEY, CODEX_API_KEY and SUBCONSCIOUS_API_KEY; Codex persists its whole exported environment into ~/.codex/shell_snapshots/*.sh (mode 644), and a killed session leaves the file on disk (openai/codex#30971). Review of the first build found three gaps: any other variable holding the same key (for example SUBC_API_KEY) still reaches the snapshot because the launch inherits the caller's environment; the -c shell_environment_policy.exclude override replaces the user's own config.toml exclude list, so values they deliberately hid come back; and an unreadable Codex version skips the old-version snapshot guard entirely. Review of the revise round found a fourth gap: the exclude list is a fixed set of four names, so the launch env can still carry the key under any other name (a wrapper or a custom alias), and Codex writes it into the snapshot.",
+  "reproduction": {
+    "revision": "7fc1cdf75613c4841d5f8963b2eeb1b470ae2e4f",
+    "action": "node bin/cli.js codex headless \"run the shell command\" against a local fake gateway with an isolated HOME/CODEX_HOME, a fake key, and real codex-cli 0.166.0 on PATH (Linux)",
+    "observed": "During the session ~/.codex/shell_snapshots/<id>.sh exists, mode 644, and contains API_KEY, CODEX_API_KEY and SUBCONSCIOUS_API_KEY, all set to the key; the gateway logs Authorization: Bearer <key>. A clean exit deletes the file; after SIGKILL it stays.",
+    "environment": "Linux session machine, codex-cli 0.166.0 via ~/.nori npm runtime, fake gateway on 127.0.0.1"
+  },
+  "scope": {
+    "in": [
+      "The codex launch argv and environment: runbook launch (plain, headless, sessions resume), t3 protocol launches, and the native Windows codex launch",
+      "The user's own Codex shell_environment_policy.exclude from config.toml, which the -c override must union with, not replace",
+      "subc codex help text",
+      "Regression tests for the above"
+    ],
+    "out": [
+      "Raising the minimum supported Codex version (stays 0.143.0; the author settled open decision D1 for this on 2026-12-09)",
+      "Codex shell snapshot behavior itself (upstream openai/codex#30971)",
+      "Deleting existing user snapshot files automatically; users are told to delete them",
+      "Other agents launch environments (claude-code, opencode, pi, deepseek-harness keep their own env entries)"
+    ]
+  },
+  "no_change": [
+    "The CODEX_API_KEY input override still resolves which key is used; it only stops reaching the Codex process",
+    "Model catalog contents and the compaction threshold (auto_compact_token_limit)",
+    "Legacy hook cleanup in run.sh and install.sh",
+    "Minimum supported Codex version 0.143.0",
+    "The user's own config.toml is read, never written"
+  ],
+  "files_likely_touched": [
+    ".factory/contract.yaml",
+    "bin/agents.js",
+    "bin/codex-env-policy.js",
+    "bin/runbook/codex/agent.json",
+    "bin/runbook/codex/run.sh",
+    "bin/windows/launch.js",
+    "test/codex-env-policy.test.js",
+    "test/codex-runbook.test.js",
+    "test/headless.test.js",
+    "test/agent-launch.test.js",
+    "test/t3-provider-contract.test.js",
+    "test/agent-files.test.js",
+    "test/harness-manifest.test.js",
+    "test/windows.test.js",
+    "test/helpers/t3-sandbox.js"
+  ],
+  "assertions": [
+    {
+      "id": "A0",
+      "ears": "WHEN a real subc codex session runs one shell command against a local gateway, with the key also set as SUBC_API_KEY and under one further custom name, and a user config.toml excluding a sentinel value, THE system SHALL leave no file in ~/.codex/shell_snapshots containing the gateway key or the sentinel, and the gateway SHALL still receive the credential.",
+      "kind": "behavior",
+      "example": {
+        "given": "real codex >= 0.158.0: the new snapshot contains neither the key nor the user's sentinel and the gateway logs Authorization: Bearer <key>; codex < 0.158.0: no snapshot file is written at all",
+        "expect": "FACTORY_REGRESSION A0 PASS"
+      },
+      "check": "e2e",
+      "command": "node \"$TF_CHECK_DIR/regression.js\" bin/cli.js",
+      "must_fail_before": true,
+      "source": "ticket"
+    },
+    {
+      "id": "A1",
+      "ears": "WHEN subc codex launches Codex THE system SHALL pass shell_environment_policy.exclude listing every name the gateway key can travel under: subc's own names (SUBCONSCIOUS_API_KEY, CODEX_API_KEY, API_KEY, SUBC_API_KEY), the user's own config.toml names (A7), and every other launch-env name whose value equals the resolved key, so Codex 0.158.0 and newer keeps the gateway key out of ~/.codex/shell_snapshots no matter which alias carries it.",
+      "kind": "behavior",
+      "example": {
+        "given": "a subc codex launch against a stub codex, with the launch env also carrying MY_GATEWAY_TOKEN set to the key",
+        "expect": "argv contains -c shell_environment_policy.exclude=[\"SUBCONSCIOUS_API_KEY\",\"CODEX_API_KEY\",\"API_KEY\",\"SUBC_API_KEY\",\"MY_GATEWAY_TOKEN\"] (the alias name appended)"
+      },
+      "check": "unit",
+      "command": "node --test --test-name-pattern=\"^Codex keeps the gateway key out of its shell snapshots$\" test/codex-runbook.test.js",
+      "must_fail_before": true,
+      "source": "review R1, review R4"
+    },
+    {
+      "id": "A2",
+      "ears": "WHEN subc codex launches Codex THE environment the Codex process receives SHALL carry the gateway credential only as SUBCONSCIOUS_API_KEY among the names subc itself controls: API_KEY, CODEX_API_KEY and SUBC_API_KEY SHALL be unset. Any other launch-env name carrying the key SHALL stay available to Codex's tools and SHALL be excluded from snapshots by A1's list.",
+      "kind": "behavior",
+      "example": {
+        "given": "launch env carrying API_KEY, CODEX_API_KEY, SUBC_API_KEY and a fourth custom name, all set to the key",
+        "expect": "the stub codex sees SUBCONSCIOUS_API_KEY=<key> and the custom name, and none of API_KEY, CODEX_API_KEY or SUBC_API_KEY"
+      },
+      "check": "unit",
+      "command": "node --test --test-name-pattern=\"^Codex receives the gateway key only as SUBCONSCIOUS_API_KEY$\" test/codex-runbook.test.js",
+      "must_fail_before": true,
+      "source": "review R1, review R4"
+    },
+    {
+      "id": "A3",
+      "ears": "WHEN the installed Codex is older than 0.158.0 (the first release that applies shell_environment_policy to snapshots, openai/codex#48099), or its version cannot be read at all, THE launch SHALL also pass features.shell_snapshot=false so no snapshot file is written; WHEN the installed Codex is 0.158.0 or newer and its version reads cleanly THE launch SHALL NOT pass it.",
+      "kind": "behavior",
+      "example": {
+        "given": "stub codex reporting version 0.143.0, or a wrapper printing no readable version",
+        "expect": "argv contains -c features.shell_snapshot=false and the catalog flag substitution still happens; with 0.158.0 and 0.175.0 the flag is absent"
+      },
+      "check": "unit",
+      "command": "node --test --test-name-pattern=\"^an old Codex turns shell snapshots off entirely$\" test/codex-runbook.test.js",
+      "must_fail_before": true,
+      "source": "review R3"
+    },
+    {
+      "id": "A4",
+      "ears": "WHEN subc codex launches Codex THE model provider SHALL still authenticate from SUBCONSCIOUS_API_KEY through model_providers.subconscious.env_key, and the model catalog SHALL still carry the compaction threshold.",
+      "kind": "behavior",
+      "example": {
+        "given": "a subc codex launch against a stub codex",
+        "expect": "argv still contains model_providers.subconscious.env_key=SUBCONSCIOUS_API_KEY and the catalog still contains auto_compact_token_limit"
+      },
+      "check": "unit",
+      "command": "node --test --test-name-pattern=\"^the launch still authenticates and compacts after the snapshot guard$\" test/codex-runbook.test.js",
+      "must_fail_before": false,
+      "source": "ticket"
+    },
+    {
+      "id": "A5",
+      "ears": "WHEN a user runs subc codex help THE output SHALL tell them to delete old files in ~/.codex/shell_snapshots.",
+      "kind": "ui",
+      "example": {
+        "given": "subc codex help",
+        "expect": "the output mentions ~/.codex/shell_snapshots"
+      },
+      "check": "e2e",
+      "command": "node --test --test-name-pattern=\"^the Codex help tells users to delete old snapshot files$\" test/codex-runbook.test.js",
+      "must_fail_before": true,
+      "source": "ticket"
+    },
+    {
+      "id": "A6",
+      "ears": "WHEN subc codex launches Codex on Windows THE launch SHALL pass the same shell_environment_policy.exclude, including every other launch-env name whose value equals the resolved key, and its environment SHALL carry the key only as SUBCONSCIOUS_API_KEY among the names subc itself controls.",
+      "kind": "behavior",
+      "example": {
+        "given": "windowsLaunch(\"codex\", ...) with API_KEY, CODEX_API_KEY, SUBC_API_KEY and a custom alias in the env",
+        "expect": "args contain the exclude override naming the alias; env has SUBCONSCIOUS_API_KEY and the alias, and none of API_KEY, CODEX_API_KEY or SUBC_API_KEY"
+      },
+      "check": "unit",
+      "command": "node --test --test-name-pattern=\"^Codex on Windows keeps the gateway key out of shell snapshots$\" test/windows.test.js",
+      "must_fail_before": true,
+      "source": "review R1, review R4"
+    },
+    {
+      "id": "A7",
+      "ears": "WHEN the user's config.toml carries its own shell_environment_policy.exclude THE launch SHALL union those names into its override, so Codex keeps the values the user hid out of ~/.codex/shell_snapshots instead of writing them back.",
+      "kind": "behavior",
+      "example": {
+        "given": "CODEX_HOME/config.toml with [shell_environment_policy] exclude = [\"MY_CUSTOM_VALUE\"]",
+        "expect": "argv contains shell_environment_policy.exclude listing subc's names followed by MY_CUSTOM_VALUE"
+      },
+      "check": "unit",
+      "command": "node --test --test-name-pattern=\"^the launch unions the user's own Codex exclude list$\" test/codex-runbook.test.js",
+      "must_fail_before": true,
+      "source": "review R2"
+    },
+    {
+      "id": "A8",
+      "ears": "WHEN the user's shell_environment_policy exists but cannot be read with certainty THE launch SHALL pass no shell_environment_policy.exclude override at all and SHALL turn shell snapshots off, so their policy stays untouched and no excluded value can leak either way.",
+      "kind": "behavior",
+      "example": {
+        "given": "CODEX_HOME/config.toml with a malformed exclude value",
+        "expect": "argv contains no shell_environment_policy.exclude word, contains features.shell_snapshot=false, no dangling -c flag word (the override's own flag dropped with its value), and the catalog flag substitution still happens"
+      },
+      "check": "unit",
+      "command": "node --test --test-name-pattern=\"^an unreadable user policy keeps their list and turns snapshots off$\" test/codex-runbook.test.js",
+      "must_fail_before": true,
+      "source": "review R2, review R5"
+    },
+    {
+      "id": "A9",
+      "ears": "WHEN subc codex launches Codex on Windows and the user's config.toml carries its own shell_environment_policy.exclude THE launch SHALL union those names into its override; an unreadable policy SHALL drop the override and turn shell snapshots off.",
+      "kind": "behavior",
+      "example": {
+        "given": "windowsLaunch(\"codex\", ...) with CODEX_HOME/config.toml holding exclude = [\"MY_CUSTOM_VALUE\"], then a malformed one",
+        "expect": "args union the user's name; with the malformed policy args carry no exclude override and carry features.shell_snapshot=false"
+      },
+      "check": "unit",
+      "command": "node --test --test-name-pattern=\"^Codex on Windows unions the user's own exclude list$\" test/windows.test.js",
+      "must_fail_before": true,
+      "source": "review R2"
+    }
+  ],
+  "slices": [
+    {
+      "id": "S1",
+      "does": "Keep the key out of the codex launch by data: pass shell_environment_policy.exclude, stop exporting API_KEY and CODEX_API_KEY to Codex, tell users to delete old snapshots in subc codex help.",
+      "assertions": [
+        "A1",
+        "A2",
+        "A4",
+        "A5"
+      ],
+      "check": "node --test test/codex-runbook.test.js test/headless.test.js"
+    },
+    {
+      "id": "S2",
+      "does": "Turn Codex shell snapshots off entirely on Codex older than 0.158.0.",
+      "assertions": [
+        "A3"
+      ],
+      "check": "node --test --test-name-pattern=\"^an old Codex turns shell snapshots off entirely$\" test/codex-runbook.test.js"
+    },
+    {
+      "id": "S3",
+      "does": "Give the native Windows codex launch the same exclude override and env cleanup.",
+      "assertions": [
+        "A6"
+      ],
+      "check": "node --test --test-name-pattern=\"^Codex on Windows keeps the gateway key out of shell snapshots$\" test/windows.test.js"
+    },
+    {
+      "id": "S4",
+      "does": "Close review finding R1: add SUBC_API_KEY to the exclude list and drop it from the codex launch env on every platform.",
+      "assertions": [
+        "A1",
+        "A2",
+        "A6"
+      ],
+      "check": "node --test test/codex-runbook.test.js test/headless.test.js test/t3-provider-contract.test.js"
+    },
+    {
+      "id": "S5",
+      "does": "Close review finding R3: fail closed, an unreadable Codex version turns shell snapshots off.",
+      "assertions": [
+        "A3"
+      ],
+      "check": "node --test --test-name-pattern=\"^an old Codex turns shell snapshots off entirely$\" test/codex-runbook.test.js"
+    },
+    {
+      "id": "S6",
+      "does": "Close review finding R2: union the user's own shell_environment_policy.exclude into the override on every launch path, and leave their policy alone with snapshots off when it cannot be read with certainty.",
+      "assertions": [
+        "A7",
+        "A8",
+        "A9"
+      ],
+      "check": "node --test test/codex-env-policy.test.js test/codex-runbook.test.js test/windows.test.js"
+    },
+    {
+      "id": "S7",
+      "does": "Close review finding R4: derive the exclude aliases from the launch env itself, so every name whose value equals the resolved key is excluded from snapshots on every launch path, while staying available to Codex's tools.",
+      "assertions": [
+        "A0",
+        "A1",
+        "A2",
+        "A6"
+      ],
+      "check": "node --test test/codex-env-policy.test.js test/codex-runbook.test.js test/windows.test.js"
+    },
+    {
+      "id": "S8",
+      "does": "Close review finding R5: the snapshot-off rewrite in the codex runbook drops the exclude override's whole -c pair, so the flag word is not left dangling in front of the next pair's value when the user's policy is unreadable.",
+      "assertions": [
+        "A8"
+      ],
+      "check": "node --test --test-name-pattern=\"^an unreadable user policy keeps their list and turns snapshots off$\" test/codex-runbook.test.js"
+    }
+  ],
+  "open_decisions": [
+    {
+      "id": "D1",
+      "kind": "tradeoff",
+      "question": "Raise subc minimum supported Codex to 0.158.0 (the first release honoring shell_environment_policy in snapshots, openai/codex#48099), or keep 0.143.0 and disable shell snapshots on older versions?",
+      "options": [
+        "Keep 0.143.0 and pass -c features.shell_snapshot=false on older versions (default taken this run)",
+        "Raise install.minimum_version to 0.158.0"
+      ],
+      "blocking": false,
+      "resolution": "Author chose option 1 (ticket reply, 2026-12-09): keep supporting Codex 0.143.0 and disable shell snapshots on versions older than 0.158.0. This matches the shipped implementation; no code change required."
+    },
+    {
+      "id": "D2",
+      "kind": "technical",
+      "question": "When the user's own shell_environment_policy cannot be read with certainty, should the launch still pass subc's exclude override, or leave the user's policy alone and turn snapshots off?",
+      "options": [
+        "Leave their policy alone and turn snapshots off (fail closed; taken)",
+        "Pass subc's override anyway, replacing their list"
+      ],
+      "blocking": false,
+      "resolution": "Fail closed: review finding R2 showed a replaced list re-leaks values the user deliberately hid, so the launch never overrides a policy it cannot read; snapshots are a convenience, the excluded values are secrets."
+    },
+    {
+      "id": "D3",
+      "kind": "technical",
+      "question": "How should the exclude list cover a launch-env name carrying the gateway key that subc does not know about (a wrapper or a custom alias)?",
+      "options": [
+        "Exclude it from snapshots but keep it in the Codex process env (taken)",
+        "Remove it from the Codex process env entirely"
+      ],
+      "blocking": false,
+      "resolution": "Exclude only, per review finding R4's suggested fix: Codex's tools may read those variables for legitimate work, and unsetting a caller's variable is a broader behavior change than the finding needs. The variable never reaches ~/.codex/shell_snapshots, which is the leak."
+    }
+  ]
+}
