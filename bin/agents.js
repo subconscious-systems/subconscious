@@ -26,9 +26,11 @@ import {
   claudePickerSettings,
 } from './claude-picker.js';
 import {
-  codexUserExcludeNames,
+  codexExcludeNames,
+  extraExcludeNames,
   keyAliasNames,
   SNAPSHOT_EXCLUDE_OURS,
+  staleSnapshotDirs,
 } from './codex-env-policy.js';
 import { c } from './colors.js';
 import {
@@ -372,10 +374,12 @@ export function runbookEnv(
   };
   // The snapshot-policy plumbing is internal: stale values from the caller's
   // environment never travel, and a codex launch gets fresh ones. A -c
-  // shell_environment_policy.exclude replaces the user's own config.toml
-  // list (Codex keeps one), so the launch unions their names into its
-  // override, and flags a policy it could not read with certainty for the
-  // runbook, which then leaves their config alone and writes no snapshot.
+  // shell_environment_policy.exclude replaces every exclude list the user
+  // configured (Codex keeps exactly one: the user-level config.toml plus
+  // the project-scoped layers a trusted project adds), so the launch
+  // unions all of their names into its override, and flags a policy that
+  // cannot be read with certainty for the runbook, which then leaves
+  // their config alone and writes no snapshot.
   // The launch env can also carry the key under names subc does not set
   // (a wrapper, a custom alias), so every env name whose value equals the
   // resolved key joins the override too — kept out of the snapshot, which
@@ -384,12 +388,13 @@ export function runbookEnv(
   delete env.SUBC_CODEX_USER_EXCLUDES;
   delete env.SUBC_CODEX_SNAPSHOT_OFF;
   if (agent.id === CODEX) {
-    const user = codexUserExcludeNames(env, env.HOME);
+    const user = codexExcludeNames(env, env.HOME);
     if (user.status === 'unparsable') env.SUBC_CODEX_SNAPSHOT_OFF = '1';
     else {
-      const names = [
-        ...new Set([...user.names, ...keyAliasNames(env, apiKey)]),
-      ].filter((name) => !SNAPSHOT_EXCLUDE_OURS.includes(name));
+      const names = extraExcludeNames(SNAPSHOT_EXCLUDE_OURS, [
+        ...user.names,
+        ...keyAliasNames(env, apiKey),
+      ]);
       if (names.length) {
         env.SUBC_CODEX_USER_EXCLUDES = names
           .map((name) => `,${JSON.stringify(name)}`)
@@ -578,6 +583,16 @@ async function launchAgent(agent, argv, profile, headless) {
   const rest = boundary < 0 ? subcRest : [...subcRest, ...argv.slice(boundary)];
   const apiKey = await requireApiKey(profile, agent);
   if (!apiKey) return 1;
+
+  // Snapshots from launches before the exclude guard can still hold the
+  // gateway key, readable by every other local user. The user is warned
+  // where they will see it — the launch they are already running.
+  if (agent.id === CODEX)
+    for (const { dir, count } of staleSnapshotDirs(process.env, apiKey)) {
+      console.error(
+        `  ${c.yellow}${count} old Codex shell snapshot file${count === 1 ? '' : 's'} in ${dir} still hold${count === 1 ? 's' : ''} your gateway key from earlier launches, and other local users can read ${count === 1 ? 'it' : 'them'}. Delete ${count === 1 ? 'it' : 'them'}: rm ${dir}/*.sh${c.reset}\n`,
+      );
+    }
 
   const binDir = await ensureInstalled(agent);
   await ensureMinimumVersion(agent, binDir, { mayPrompt: !headless });

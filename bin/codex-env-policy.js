@@ -1,12 +1,23 @@
-// The user's own Codex shell_environment_policy.exclude list, read from
-// config.toml. A subc codex launch overrides shell_environment_policy.exclude
-// with a -c list, and Codex keeps exactly one list: the override replaces
-// whatever the user configured, so without this read the launch would put
-// the very values they hid into ~/.codex/shell_snapshots (mode 644, left
-// behind by a killed session; openai/codex#30971). subc unions the user's
-// names into its override, and when their policy exists but cannot be read
-// with certainty the launch passes no override at all and turns snapshots
-// off instead, leaving the policy untouched.
+// The user's own Codex shell_environment_policy.exclude lists, read from
+// every config.toml layer Codex might apply. A subc codex launch overrides
+// shell_environment_policy.exclude with a -c list, and Codex keeps exactly
+// one list: the override replaces whatever the user configured, so without
+// this read the launch would put the very values they hid into
+// ~/.codex/shell_snapshots (mode 644, left behind by a killed session;
+// openai/codex#30971). subc unions the user's names into its override, and
+// when a policy exists but cannot be read with certainty the launch passes
+// no override at all and turns snapshots off instead, leaving the policy
+// untouched.
+//
+// The layers: the user-level config.toml under the Codex home — CODEX_HOME
+// is the variable Codex documents, and subc's own tooling prints CODEX_DIR,
+// so when they disagree every candidate is read, because an extra unioned
+// list only narrows the snapshot further while trusting the wrong
+// candidate could drop names Codex is hiding — and the project-scoped
+// .codex/config.toml layers Codex loads for a trusted project (it walks
+// from the project root down to the working directory; subc cannot know
+// whether Codex trusts the project, so every layer it can find is unioned
+// the same way).
 //
 // Codex profiles cannot configure this policy: ConfigProfile has a fixed
 // field set that forbids unknown keys (openai/codex,
@@ -18,7 +29,7 @@
 // Patterns may carry the wildcards * and ? (EnvironmentVariablePattern),
 // so names are kept verbatim.
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -288,16 +299,22 @@ export function parseShellEnvironmentExclude(text) {
   return found ? { status: 'ok', names } : { status: 'none', names: [] };
 }
 
-/** subc's names plus the user's, deduplicated, subc's first. */
-export function unionExclude(ours, theirs) {
-  const seen = new Set(ours);
-  const names = [...ours];
+/** The caller's names, deduplicated, minus the ones already in `ours`. */
+export function extraExcludeNames(ours, theirs) {
+  const own = new Set(ours);
+  const seen = new Set();
+  const names = [];
   for (const name of theirs)
-    if (!seen.has(name)) {
+    if (!own.has(name) && !seen.has(name)) {
       seen.add(name);
       names.push(name);
     }
   return names;
+}
+
+/** subc's names plus the user's, deduplicated, subc's first. */
+export function unionExclude(ours, theirs) {
+  return [...ours, ...extraExcludeNames(ours, theirs)];
 }
 
 /**
@@ -309,27 +326,113 @@ export function unionExclude(ours, theirs) {
  * the exclude override. The variables stay in the Codex process
  * environment; what they stop reaching is the snapshot, and with it the
  * environment of the shell commands Codex rebuilds from that snapshot.
+ * A value counts as the key when its trimmed form matches: subc resolves
+ * the key trimmed, so the classic `$(cat keyfile)` alias carrying a
+ * trailing newline is the credential too.
  */
 export function keyAliasNames(env, key) {
   if (!key) return [];
+  const want = String(key).trim();
   return Object.keys(env).filter(
-    (name) => name !== 'SUBCONSCIOUS_API_KEY' && env[name] === key,
+    (name) =>
+      name !== 'SUBCONSCIOUS_API_KEY' && String(env[name]).trim() === want,
   );
 }
 
 /**
- * The user's exclude names from the config.toml under the Codex home:
- * CODEX_DIR, then CODEX_HOME, then `<home>/.codex`, matching where the
- * runbook's own hook cleanup looks. A missing or unreadable file carries
- * no policy of this kind.
+ * Every directory that might hold the user-level Codex config the launched
+ * Codex reads: CODEX_HOME is the variable Codex documents, and subc's own
+ * tooling prints CODEX_DIR, so when they disagree all candidates are
+ * read — an extra unioned exclude list only narrows the snapshot further,
+ * while trusting the wrong candidate could drop names Codex is hiding.
  */
-export function codexUserExcludeNames(env, home = os.homedir()) {
-  const dir = env.CODEX_DIR || env.CODEX_HOME || path.join(home, '.codex');
-  let text;
-  try {
-    text = readFileSync(path.join(dir, 'config.toml'), 'utf8');
-  } catch {
-    return { status: 'none', names: [] };
+export function codexConfigDirs(env, home = os.homedir()) {
+  const dirs = [env.CODEX_HOME, env.CODEX_DIR, path.join(home, '.codex')];
+  return [...new Set(dirs.filter(Boolean))];
+}
+
+/**
+ * The project-scoped .codex directories Codex loads config.toml from for a
+ * trusted project (developers.openai.com/codex/config-file/config-advanced):
+ * it walks from the project root — by default the closest ancestor of the
+ * working directory containing .git — down to the working directory, the
+ * closest layer winning per key. subc cannot know whether Codex trusts the
+ * project, so it unions every layer it can find: names Codex ends up not
+ * applying only narrow the snapshot further. When no .git marks a root the
+ * walk continues to the filesystem root rather than risk missing a layer.
+ */
+export function projectCodexConfigDirs(cwd = process.cwd()) {
+  const dirs = [];
+  let dir = path.resolve(cwd);
+  for (;;) {
+    dirs.push(path.join(dir, '.codex'));
+    if (existsSync(path.join(dir, '.git'))) break;
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
   }
-  return parseShellEnvironmentExclude(text);
+  return dirs;
+}
+
+/**
+ * The exclude names a subc codex launch must preserve: the user-level
+ * config.toml under the Codex home plus the project-scoped layers, all
+ * unioned. A layer whose policy exists but cannot be read with certainty
+ * makes the whole result unparsable, so the launch fails closed: no
+ * override, snapshots off, every config file untouched. A missing layer
+ * carries no policy of this kind.
+ */
+export function codexExcludeNames(
+  env,
+  home = os.homedir(),
+  cwd = process.cwd(),
+) {
+  const names = [];
+  const dirs = [
+    ...new Set([...codexConfigDirs(env, home), ...projectCodexConfigDirs(cwd)]),
+  ];
+  for (const dir of dirs) {
+    let text;
+    try {
+      text = readFileSync(path.join(dir, 'config.toml'), 'utf8');
+    } catch {
+      continue;
+    }
+    const parsed = parseShellEnvironmentExclude(text);
+    if (parsed.status === 'unparsable') return parsed;
+    names.push(...parsed.names);
+  }
+  return { status: 'ok', names };
+}
+
+/**
+ * Snapshot directories still holding old files with the gateway key:
+ * launches before the exclude guard wrote the key into
+ * ~/.codex/shell_snapshots (mode 644, readable by every other local
+ * user, and a killed session leaves files behind — openai/codex#30971).
+ * The launch warns so the user can delete them; it deletes nothing
+ * itself. A file that cannot be read is reported too: the key cannot be
+ * ruled out.
+ */
+export function staleSnapshotDirs(env, key, home = os.homedir()) {
+  if (!key) return [];
+  const stale = [];
+  for (const dir of codexConfigDirs(env, home)) {
+    const snapshots = path.join(dir, 'shell_snapshots');
+    let files;
+    try {
+      files = readdirSync(snapshots).filter((file) => file.endsWith('.sh'));
+    } catch {
+      continue;
+    }
+    const holding = files.filter((file) => {
+      try {
+        return readFileSync(path.join(snapshots, file), 'utf8').includes(key);
+      } catch {
+        return true;
+      }
+    });
+    if (holding.length) stale.push({ dir: snapshots, count: holding.length });
+  }
+  return stale;
 }

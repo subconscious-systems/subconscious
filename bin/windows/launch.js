@@ -11,7 +11,7 @@ import {
 } from '../agent-launch.js';
 import { claudePickerSettings } from '../claude-picker.js';
 import {
-  codexUserExcludeNames,
+  codexExcludeNames,
   keyAliasNames,
   SNAPSHOT_EXCLUDE_OURS,
   unionExclude,
@@ -142,15 +142,17 @@ function codexConfig(env, file) {
   // session leaves behind (openai/codex#30971); matches the runbook's
   // exclude list. Windows has no run.sh version fallback: Codex has never
   // written PowerShell snapshots, and any version that starts writing them
-  // honors the exclude list. A -c list replaces the user's own config.toml
-  // exclude list (Codex keeps one), so their names are unioned in; a policy
-  // that cannot be read with certainty is left alone, with snapshots off.
+  // honors the exclude list. A -c list replaces every exclude list the
+  // user configured — the user-level config.toml plus the project-scoped
+  // layers a trusted project adds (Codex keeps exactly one) — so all of
+  // their names are unioned in; a policy that cannot be read with
+  // certainty is left alone, with snapshots off.
   // The launch env can carry the key under names subc does not set (a
   // wrapper, a custom alias), so every env name whose value equals the
   // resolved key is unioned in too — kept out of the snapshot, which is
   // also the environment its shell commands rebuild, while staying in the
   // Codex process environment.
-  const user = codexUserExcludeNames(env);
+  const user = codexExcludeNames(env);
   if (user.status === 'unparsable') config['features.shell_snapshot'] = false;
   else
     config['shell_environment_policy.exclude'] = unionExclude(

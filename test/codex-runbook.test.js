@@ -117,7 +117,11 @@ async function captureCatalog(env = {}) {
 // The `-c key=value` overrides the runbook handed to Codex on the last launch.
 async function captureArgs(env = {}) {
   await captureCatalog(env);
-  return (await fs.readFile(capturedArgs, 'utf8')).split('\n').filter(Boolean);
+  const args = (await fs.readFile(capturedArgs, 'utf8'))
+    .split('\n')
+    .filter(Boolean);
+  assertConfigFlagsPaired(args);
+  return args;
 }
 
 test('Codex catalog advertises the configured priority service tier', async () => {
@@ -392,12 +396,13 @@ test('an old Codex turns shell snapshots off entirely', async () => {
 // runbookEnv step is what computes the policy plumbing.
 const cliPath = new URL('../bin/cli.js', import.meta.url).pathname;
 
-async function captureCliArgs(env = {}) {
+async function captureCliResult(env = {}, { cwd } = {}) {
   const result = spawnSync(
     process.execPath,
     [cliPath, 'codex', 'headless', 'run a shell command'],
     {
       encoding: 'utf8',
+      cwd,
       env: {
         ...process.env,
         PATH: `${testDir}:${process.env.PATH}`,
@@ -418,7 +423,32 @@ async function captureCliArgs(env = {}) {
     },
   );
   assert.equal(result.status, 0, result.stderr);
-  return (await fs.readFile(capturedArgs, 'utf8')).split('\n').filter(Boolean);
+  const args = (await fs.readFile(capturedArgs, 'utf8'))
+    .split('\n')
+    .filter(Boolean);
+  assertConfigFlagsPaired(args);
+  return { args, stderr: result.stderr };
+}
+
+async function captureCliArgs(env = {}, options = {}) {
+  return (await captureCliResult(env, options)).args;
+}
+
+/**
+ * Every -c flag must keep a config-assignment value word shaped `key=`: a
+ * template rewrite that drops or reorders pairs makes real Codex read the
+ * next word as the value and reject the whole launch. The stub records
+ * argv words without parsing them, so every captured argv is checked here.
+ */
+function assertConfigFlagsPaired(args) {
+  assert.ok(
+    !args.some(
+      (arg, i) =>
+        arg === '-c' &&
+        !(args[i + 1] && /^[A-Za-z0-9_.]+[=]/.test(args[i + 1])),
+    ),
+    `a -c flag lost its value: ${args.join(' ')}`,
+  );
 }
 
 test("the launch unions the user's own Codex exclude list", async () => {
@@ -476,6 +506,59 @@ test("the launch unions the user's own Codex exclude list", async () => {
   );
 });
 
+test('the launch unions a trusted project config into the exclude list', async () => {
+  // Codex also layers a trusted project's .codex/config.toml over the
+  // user-level config (developers.openai.com/codex/config-file/
+  // config-advanced), and the -c override replaces that list too, so the
+  // project's hidden names have to ride along the same way.
+  const projectRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'subc-project-'));
+  await fs.mkdir(path.join(projectRoot, '.codex'), { recursive: true });
+  await fs.writeFile(path.join(projectRoot, '.git'), '');
+  await fs.writeFile(
+    path.join(projectRoot, '.codex', 'config.toml'),
+    '[shell_environment_policy]\nexclude = ["PROJECT_SECRET"]\n',
+  );
+  const { args } = await captureCliResult({}, { cwd: projectRoot });
+  assert.ok(
+    args.includes(
+      'shell_environment_policy.exclude=["SUBCONSCIOUS_API_KEY","CODEX_API_KEY","API_KEY","SUBC_API_KEY","PROJECT_SECRET"]',
+    ),
+    args.join(' '),
+  );
+  // A project policy that cannot be read with certainty fails closed too:
+  // their list is kept and snapshots are off for that launch.
+  await fs.writeFile(
+    path.join(projectRoot, '.codex', 'config.toml'),
+    '[shell_environment_policy]\nexclude = ["PROJECT_SECRET"\n',
+  );
+  const closed = await captureCliArgs({}, { cwd: projectRoot });
+  assert.ok(
+    !closed.some((arg) => arg.startsWith('shell_environment_policy.exclude=')),
+    closed.join(' '),
+  );
+  assert.ok(closed.includes('features.shell_snapshot=false'), closed.join(' '));
+});
+
+test('the launch warns about old snapshots still holding the key', async () => {
+  // Launches before the exclude guard wrote the gateway key into
+  // ~/.codex/shell_snapshots, and a killed session leaves the files
+  // behind (openai/codex#30971). The user is warned at the launch they
+  // are already running, not only in help text they may never open.
+  const snapshots = path.join(testDir, '.codex', 'shell_snapshots');
+  await fs.mkdir(snapshots, { recursive: true });
+  await fs.writeFile(
+    path.join(snapshots, 'stale.sh'),
+    'declare -x SUBCONSCIOUS_API_KEY="sk-test"\n',
+  );
+  await fs.writeFile(path.join(snapshots, 'clean.sh'), 'declare -x PATH\n');
+  const { stderr } = await captureCliResult();
+  assert.ok(/1 old Codex shell snapshot file/.test(stderr), stderr);
+  assert.ok(/still holds your gateway key/.test(stderr), stderr);
+  assert.ok(/rm .*shell_snapshots\/\*\.sh/.test(stderr), stderr);
+  // The warning must not leak the key itself into the terminal.
+  assert.ok(!stderr.includes('sk-test'), stderr);
+});
+
 test('an unreadable user policy keeps their list and turns snapshots off', async () => {
   // When the user's shell_environment_policy exists but cannot be read
   // with certainty, the launch passes no exclude override at all — a -c
@@ -494,15 +577,9 @@ test('an unreadable user policy keeps their list and turns snapshots off', async
     args.join(' '),
   );
   assert.ok(args.includes('features.shell_snapshot=false'), args.join(' '));
-  // Every -c flag keeps its key=value word: a dangling flag would make real
-  // Codex read the next word as its value and reject the whole launch. The
-  // stub records argv words without parsing them, so check the pairing here.
-  assert.ok(
-    !args.some(
-      (arg, i) => arg === '-c' && !(args[i + 1] && args[i + 1].includes('=')),
-    ),
-    `a -c flag lost its value: ${args.join(' ')}`,
-  );
+  // Every -c flag keeps its key=value word (assertConfigFlagsPaired, applied
+  // to every captured argv): a dangling flag would make real Codex read the
+  // next word as its value and reject the whole launch.
   // The dropped pair shrank the template window and the inserted pair grew
   // it; the {tempFile} substitution still has to reach the catalog flag.
   const flag = args.find((arg) => arg.startsWith('model_catalog_json='));

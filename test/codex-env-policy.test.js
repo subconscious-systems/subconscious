@@ -4,9 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
-  codexUserExcludeNames,
+  codexExcludeNames,
+  extraExcludeNames,
   keyAliasNames,
   parseShellEnvironmentExclude,
+  staleSnapshotDirs,
   unionExclude,
 } from '../bin/codex-env-policy.js';
 
@@ -202,40 +204,118 @@ test('keyAliasNames finds every env name carrying the resolved key', () => {
   // An empty value never matches an empty key: excluding every empty
   // variable would be wrong, and an unresolved key guards it anyway.
   assert.deepEqual(keyAliasNames({ EMPTY: '' }, ''), []);
+  // The classic `$(cat keyfile)` alias carries a trailing newline; the
+  // trimmed value is the credential, so the alias joins the exclude.
+  assert.deepEqual(
+    keyAliasNames({ MY_KEYFILE_ALIAS: 'sk-test\n' }, 'sk-test'),
+    ['MY_KEYFILE_ALIAS'],
+  );
 });
 
-test('codexUserExcludeNames reads the config.toml under the codex home', async (t) => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'subc-env-policy-'));
-  t.after(() => fs.rm(dir, { recursive: true, force: true }));
-  // No config.toml: no policy.
-  assert.deepEqual(codexUserExcludeNames({ CODEX_DIR: dir }), {
-    status: 'none',
+test('codexExcludeNames reads every config.toml layer Codex might apply', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'subc-env-policy-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const dir = path.join(root, 'codex-home');
+  await fs.mkdir(dir, { recursive: true });
+
+  // No config.toml anywhere: nothing to preserve, no failure.
+  assert.deepEqual(codexExcludeNames({ CODEX_HOME: dir }, root, root), {
+    status: 'ok',
     names: [],
   });
-  const emptyHome = path.join(dir, 'empty-home');
-  assert.deepEqual(codexUserExcludeNames({}, emptyHome), {
-    status: 'none',
-    names: [],
-  });
+
   await fs.writeFile(
     path.join(dir, 'config.toml'),
     '[shell_environment_policy]\nexclude = ["A"]\n',
   );
-  assert.deepEqual(codexUserExcludeNames({ CODEX_DIR: dir }), {
+  assert.deepEqual(codexExcludeNames({ CODEX_HOME: dir }, root, root), {
     status: 'ok',
     names: ['A'],
   });
-  // CODEX_HOME is the fallback, CODEX_DIR wins over it.
-  assert.deepEqual(codexUserExcludeNames({ CODEX_HOME: dir }), {
+  // CODEX_DIR points the same way subc's own tooling prints it.
+  assert.deepEqual(codexExcludeNames({ CODEX_DIR: dir }, root, root), {
     status: 'ok',
     names: ['A'],
   });
-  assert.deepEqual(
-    codexUserExcludeNames({ CODEX_DIR: emptyHome, CODEX_HOME: dir }),
-    { status: 'none', names: [] },
+
+  // CODEX_HOME is the directory Codex documents; when CODEX_DIR disagrees,
+  // every candidate is unioned rather than trusting one of them: dropping
+  // a list Codex is hiding would put the hidden values into the snapshot.
+  const other = path.join(root, 'other-home');
+  await fs.mkdir(other, { recursive: true });
+  await fs.writeFile(
+    path.join(other, 'config.toml'),
+    '[shell_environment_policy]\nexclude = ["B"]\n',
   );
   assert.deepEqual(
-    codexUserExcludeNames({ CODEX_HOME: dir }, path.join(dir, 'missing')),
-    { status: 'ok', names: ['A'] },
+    codexExcludeNames({ CODEX_HOME: dir, CODEX_DIR: other }, root, root),
+    { status: 'ok', names: ['A', 'B'] },
   );
+
+  // A candidate whose policy cannot be read with certainty fails closed
+  // for the whole launch: no override, snapshots off.
+  await fs.writeFile(
+    path.join(other, 'config.toml'),
+    '[shell_environment_policy]\nexclude = ["B"\n',
+  );
+  assert.equal(
+    codexExcludeNames({ CODEX_HOME: dir, CODEX_DIR: other }, root, root).status,
+    'unparsable',
+  );
+
+  const projectRoot = path.join(root, 'project');
+  const nested = path.join(projectRoot, 'nested');
+  await fs.mkdir(path.join(nested, '.codex'), { recursive: true });
+  await fs.writeFile(path.join(projectRoot, '.git'), '');
+  await fs.writeFile(
+    path.join(nested, '.codex', 'config.toml'),
+    '[shell_environment_policy]\nexclude = ["C"]\n',
+  );
+
+  // Project-scoped layers (a trusted project's .codex/config.toml) are
+  // unioned with the user-level ones.
+  assert.deepEqual(codexExcludeNames({ CODEX_HOME: dir }, root, nested), {
+    status: 'ok',
+    names: ['A', 'C'],
+  });
+  // An unparsable project layer fails closed too.
+  await fs.writeFile(
+    path.join(nested, '.codex', 'config.toml'),
+    'shell_environment_policy = { exclude = ["C"] }\n',
+  );
+  assert.equal(
+    codexExcludeNames({ CODEX_HOME: dir }, root, nested).status,
+    'unparsable',
+  );
+});
+
+test('staleSnapshotDirs reports snapshot files still holding the key', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'subc-env-policy-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const snapshots = path.join(root, 'shell_snapshots');
+  await fs.mkdir(snapshots, { recursive: true });
+
+  // No snapshots: nothing to warn about.
+  assert.deepEqual(staleSnapshotDirs({ CODEX_HOME: root }, 'sk-key'), []);
+
+  await fs.writeFile(
+    path.join(snapshots, 'old.sh'),
+    'declare -x SUBCONSCIOUS_API_KEY="sk-key"\n',
+  );
+  await fs.writeFile(path.join(snapshots, 'clean.sh'), 'declare -x PATH\n');
+  assert.deepEqual(staleSnapshotDirs({ CODEX_HOME: root }, 'sk-key'), [
+    { dir: snapshots, count: 1 },
+  ]);
+  // A different key: the old file is not stale for this launch.
+  assert.deepEqual(staleSnapshotDirs({ CODEX_HOME: root }, 'sk-other'), []);
+  // No key resolved: nothing to scan for.
+  assert.deepEqual(staleSnapshotDirs({ CODEX_HOME: root }, ''), []);
+});
+
+test('extraExcludeNames dedupes the caller names minus subc own', () => {
+  assert.deepEqual(extraExcludeNames(['A', 'B'], ['B', 'C', 'C', 'A', 'D']), [
+    'C',
+    'D',
+  ]);
+  assert.deepEqual(extraExcludeNames(['A'], []), []);
 });
