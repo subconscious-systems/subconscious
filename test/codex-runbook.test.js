@@ -396,10 +396,13 @@ test('an old Codex turns shell snapshots off entirely', async () => {
 // runbookEnv step is what computes the policy plumbing.
 const cliPath = new URL('../bin/cli.js', import.meta.url).pathname;
 
-async function captureCliResult(env = {}, { cwd } = {}) {
+async function captureCliResult(
+  env = {},
+  { cwd, argv: passthrough = [] } = {},
+) {
   const result = spawnSync(
     process.execPath,
-    [cliPath, 'codex', 'headless', 'run a shell command'],
+    [cliPath, 'codex', 'headless', 'run a shell command', ...passthrough],
     {
       encoding: 'utf8',
       cwd,
@@ -602,6 +605,89 @@ test('an unreadable user policy keeps their list and turns snapshots off', async
   const flag = args.find((arg) => arg.startsWith('model_catalog_json='));
   assert.ok(flag, args.join(' '));
   await fs.access(flag.slice('model_catalog_json='.length));
+});
+
+test('a user -c exclude override is merged, not replaced', async () => {
+  // subc's own -c words come before the passthrough args and Codex keeps
+  // the last value for a key, so the user's own exclude list would
+  // silently replace subc's, and the gateway key would land back in the
+  // mode-644 snapshot (openai/codex#30971). Their names are kept; subc's
+  // union — its own four names plus the alias the launch env carries —
+  // rides along in the same, still-last word.
+  const args = await captureCliArgs(
+    { MY_GATEWAY_TOKEN: 'sk-test' },
+    {
+      argv: [
+        '--',
+        '-c',
+        'shell_environment_policy.exclude=["MY_CUSTOM_VALUE"]',
+      ],
+    },
+  );
+  const excludeWords = args.filter((arg) =>
+    arg.startsWith('shell_environment_policy.exclude='),
+  );
+  // subc's template word first, the user's merged word last: last-wins
+  // keeps the merged list.
+  assert.equal(excludeWords.length, 2, args.join(' '));
+  assert.equal(
+    excludeWords[1],
+    'shell_environment_policy.exclude=["SUBCONSCIOUS_API_KEY","CODEX_API_KEY","API_KEY","SUBC_API_KEY","MY_GATEWAY_TOKEN","MY_CUSTOM_VALUE"]',
+    args.join(' '),
+  );
+});
+
+test('a user -c snapshot override cannot re-enable snapshots', async () => {
+  // features.shell_snapshot=true in the passthrough args would land after
+  // every word subc writes and re-enable the snapshots the launch turned
+  // off — fatal on a Codex older than 0.158.0, where the exclude list is
+  // not applied to snapshots at all. The guard pins the switch to false;
+  // subc's own exclude override stays in force.
+  const args = await captureCliArgs(
+    {},
+    { argv: ['--', '-c', 'features.shell_snapshot=true'] },
+  );
+  assert.ok(!args.includes('features.shell_snapshot=true'), args.join(' '));
+  assert.ok(args.includes('features.shell_snapshot=false'), args.join(' '));
+  assert.ok(
+    args.includes(
+      'shell_environment_policy.exclude=["SUBCONSCIOUS_API_KEY","CODEX_API_KEY","API_KEY","SUBC_API_KEY"]',
+    ),
+    args.join(' '),
+  );
+});
+
+test('a user -c override cannot defeat the snapshot-off launch', async () => {
+  // When the user's own policy cannot be read with certainty the launch
+  // passes no exclude override of its own and writes no snapshot, so their
+  // explicit -c list has nothing left to leak and stays exactly as they
+  // wrote it — but a shell_snapshot=true still cannot re-enable snapshots
+  // with their list as the only policy.
+  const codexDir = path.join(testDir, 'user-config-unreadable-args');
+  await fs.mkdir(codexDir, { recursive: true });
+  await fs.writeFile(
+    path.join(codexDir, 'config.toml'),
+    '[shell_environment_policy]\nexclude = ["A"\n',
+  );
+  const args = await captureCliArgs(
+    { CODEX_DIR: codexDir },
+    {
+      argv: [
+        '--',
+        '-c',
+        'shell_environment_policy.exclude=["MINE"]',
+        '-c',
+        'features.shell_snapshot=true',
+      ],
+    },
+  );
+  assert.deepEqual(
+    args.filter((arg) => arg.startsWith('shell_environment_policy.exclude=')),
+    ['shell_environment_policy.exclude=["MINE"]'],
+    args.join(' '),
+  );
+  assert.ok(!args.includes('features.shell_snapshot=true'), args.join(' '));
+  assert.ok(args.includes('features.shell_snapshot=false'), args.join(' '));
 });
 
 test('the Codex help tells users to delete old snapshot files', () => {

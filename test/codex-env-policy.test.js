@@ -6,10 +6,13 @@ import test from 'node:test';
 import {
   codexExcludeNames,
   extraExcludeNames,
+  guardCodexPassthroughArgs,
   keyAliasNames,
   parseShellEnvironmentExclude,
+  snapshotExcludeUnion,
   staleSnapshotDirs,
   unionExclude,
+  userExcludeFragmentNames,
 } from '../bin/codex-env-policy.js';
 
 test('a config.toml without the policy sets no exclude list', () => {
@@ -363,4 +366,176 @@ test('extraExcludeNames dedupes the caller names minus subc own', () => {
     'D',
   ]);
   assert.deepEqual(extraExcludeNames(['A'], []), []);
+});
+
+const OURS = [
+  'SUBCONSCIOUS_API_KEY',
+  'CODEX_API_KEY',
+  'API_KEY',
+  'SUBC_API_KEY',
+];
+
+test('the launch env carries the exclude union for the passthrough guard', () => {
+  // userExcludeFragmentNames decodes the ${SUBC_CODEX_USER_EXCLUDES}
+  // fragments the agent.json template splices into its exclude value, so
+  // a caller holding the rendered env rebuilds the union without reading
+  // the user's config files again.
+  assert.deepEqual(userExcludeFragmentNames(''), []);
+  assert.deepEqual(userExcludeFragmentNames(undefined), []);
+  assert.deepEqual(userExcludeFragmentNames(',"MY_CUSTOM_VALUE"'), [
+    'MY_CUSTOM_VALUE',
+  ]);
+  assert.deepEqual(userExcludeFragmentNames(',"THEIR_FIRST","THEIR_SECOND"'), [
+    'THEIR_FIRST',
+    'THEIR_SECOND',
+  ]);
+  // snapshotExcludeUnion rebuilds subc's list from the launch env, or
+  // reports that the launch passes no override at all.
+  assert.deepEqual(snapshotExcludeUnion({}), OURS);
+  assert.deepEqual(
+    snapshotExcludeUnion({ SUBC_CODEX_USER_EXCLUDES: ',"MY_CUSTOM_VALUE"' }),
+    [...OURS, 'MY_CUSTOM_VALUE'],
+  );
+  assert.equal(snapshotExcludeUnion({ SUBC_CODEX_SNAPSHOT_OFF: '1' }), null);
+});
+
+test('the passthrough guard merges a user exclude list into the union', () => {
+  const union = [...OURS, 'MY_CUSTOM_VALUE'];
+  // The two-word form, after a -- separator, like the reviewer's repro.
+  assert.deepEqual(
+    guardCodexPassthroughArgs(
+      [
+        '--',
+        '-c',
+        'shell_environment_policy.exclude=["THEIRS"]',
+        '--dangerously-bypass-approvals-and-sandbox',
+      ],
+      union,
+    ),
+    [
+      '--',
+      '-c',
+      `shell_environment_policy.exclude=${JSON.stringify([...union, 'THEIRS'])}`,
+      '--dangerously-bypass-approvals-and-sandbox',
+    ],
+  );
+  // The attached short form, and the long form with =.
+  assert.deepEqual(
+    guardCodexPassthroughArgs(
+      [
+        '-cshell_environment_policy.exclude=["A"]',
+        '--config=shell_environment_policy.exclude=["B"]',
+      ],
+      union,
+    ),
+    [
+      `-cshell_environment_policy.exclude=${JSON.stringify([...union, 'A'])}`,
+      `--config=shell_environment_policy.exclude=${JSON.stringify([...union, 'B'])}`,
+    ],
+  );
+  // A duplicate of subc's own name is dropped, theirs kept once.
+  assert.deepEqual(
+    guardCodexPassthroughArgs(
+      ['-c', 'shell_environment_policy.exclude=["API_KEY","THEIRS"]'],
+      union,
+    ),
+    [
+      '-c',
+      `shell_environment_policy.exclude=${JSON.stringify([...union, 'THEIRS'])}`,
+    ],
+  );
+  // Other -c overrides, and other flags' values, pass through untouched.
+  const untouched = [
+    '--',
+    '-c',
+    'model_reasoning_effort=low',
+    '-cmodel_reasoning_effort=low',
+    'exec',
+    'a prompt that is not a flag',
+  ];
+  assert.deepEqual(guardCodexPassthroughArgs(untouched, union), untouched);
+  // A dangling -c is left for Codex to reject.
+  assert.deepEqual(guardCodexPassthroughArgs(['-c'], union), ['-c']);
+});
+
+test('the passthrough guard forces snapshots off when it cannot merge', () => {
+  const union = OURS;
+  // A list the guard cannot parse as an array of strings.
+  assert.deepEqual(
+    guardCodexPassthroughArgs(
+      ['-c', 'shell_environment_policy.exclude=not-a-list'],
+      union,
+    ),
+    ['-c', 'features.shell_snapshot=false'],
+  );
+  // An array holding something that is not a string.
+  assert.deepEqual(
+    guardCodexPassthroughArgs(
+      ['-c', 'shell_environment_policy.exclude=["A", 1]'],
+      union,
+    ),
+    ['-c', 'features.shell_snapshot=false'],
+  );
+  // The policy in inline-table form: its exclude could hide names the
+  // reader cannot see, so snapshots go off rather than merging blind.
+  assert.deepEqual(
+    guardCodexPassthroughArgs(
+      ['--config', 'shell_environment_policy={ exclude = ["A"] }'],
+      union,
+    ),
+    ['--config', 'features.shell_snapshot=false'],
+  );
+  // A shell_snapshot override, true or false, cannot re-enable snapshots.
+  assert.deepEqual(
+    guardCodexPassthroughArgs(
+      [
+        '-c',
+        'features.shell_snapshot=true',
+        '-c',
+        'features.shell_snapshot=false',
+      ],
+      union,
+    ),
+    [
+      '-c',
+      'features.shell_snapshot=false',
+      '-c',
+      'features.shell_snapshot=false',
+    ],
+  );
+});
+
+test('the passthrough guard leaves a user list alone when snapshots are off', () => {
+  // union null: the launch passes no exclude override because the user's
+  // own policy could not be read with certainty, and no snapshot is
+  // written, so their explicit list has nothing left to leak and stays as
+  // they wrote it — even in a form this reader cannot parse, which Codex
+  // itself will reject or honor. Only the shell_snapshot overrides are
+  // rewritten: a true there would re-enable snapshots with their list as
+  // the only policy.
+  assert.deepEqual(
+    guardCodexPassthroughArgs(
+      ['-c', 'shell_environment_policy.exclude=["THEIRS"]'],
+      null,
+    ),
+    ['-c', 'shell_environment_policy.exclude=["THEIRS"]'],
+  );
+  assert.deepEqual(
+    guardCodexPassthroughArgs(
+      ['-c', 'shell_environment_policy.exclude=not-a-list'],
+      null,
+    ),
+    ['-c', 'shell_environment_policy.exclude=not-a-list'],
+  );
+  assert.deepEqual(
+    guardCodexPassthroughArgs(
+      ['-c', 'shell_environment_policy={ exclude = ["A"] }'],
+      null,
+    ),
+    ['-c', 'shell_environment_policy={ exclude = ["A"] }'],
+  );
+  assert.deepEqual(
+    guardCodexPassthroughArgs(['-c', 'features.shell_snapshot=true'], null),
+    ['-c', 'features.shell_snapshot=false'],
+  );
 });

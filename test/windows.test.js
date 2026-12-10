@@ -501,6 +501,46 @@ test("Codex on Windows unions the user's own exclude list", async (t) => {
   assert.equal(off.env.SUBC_CODEX_SNAPSHOT_OFF, undefined);
 });
 
+test('Codex on Windows guards user -c snapshot overrides', async (t) => {
+  // Parity with the runbook launch (openai/codex#30971): a user -c
+  // shell_environment_policy.exclude or -c features.shell_snapshot in the
+  // passthrough args lands after subc's own -c words, where Codex keeps
+  // the last value for a key. Their exclude names merge into subc's union
+  // in the same still-last word; a shell_snapshot override is pinned to
+  // false, so it cannot re-enable what the launch turned off.
+  const root = await temporary(t);
+  const spec = await windowsLaunch(
+    'codex',
+    [
+      '--',
+      '-c',
+      'shell_environment_policy.exclude=["MINE"]',
+      '-c',
+      'features.shell_snapshot=true',
+    ],
+    env,
+    { tempRoot: root },
+  );
+  t.after(spec.cleanup);
+  const excludeWords = spec.args.filter((arg) =>
+    arg.startsWith('shell_environment_policy.exclude='),
+  );
+  assert.equal(excludeWords.length, 2, spec.args.join(' '));
+  assert.equal(
+    excludeWords[1],
+    'shell_environment_policy.exclude=["SUBCONSCIOUS_API_KEY","CODEX_API_KEY","API_KEY","SUBC_API_KEY","MINE"]',
+    spec.args.join(' '),
+  );
+  assert.ok(
+    !spec.args.includes('features.shell_snapshot=true'),
+    spec.args.join(' '),
+  );
+  assert.ok(
+    spec.args.includes('features.shell_snapshot=false'),
+    spec.args.join(' '),
+  );
+});
+
 test('invalid Codex flags cannot leave temp files', async (t) => {
   const root = await temporary(t);
   await assert.rejects(

@@ -375,11 +375,11 @@ export function runbookEnv(
   // The snapshot-policy plumbing is internal: stale values from the caller's
   // environment never travel, and a codex launch gets fresh ones. A -c
   // shell_environment_policy.exclude replaces every exclude list the user
-  // configured (Codex keeps exactly one: the user-level config.toml plus
-  // the project-scoped layers a trusted project adds), so the launch
-  // unions all of their names into its override, and flags a policy that
-  // cannot be read with certainty for the runbook, which then leaves
-  // their config alone and writes no snapshot.
+  // configured (Codex keeps exactly one: the user-level config.toml, its
+  // profile config files, and the project-scoped layers a trusted project
+  // adds), so the launch unions all of their names into its override, and
+  // flags a policy that cannot be read with certainty for the runbook,
+  // which then leaves their config alone and writes no snapshot.
   // The launch env can also carry the key under names subc does not set
   // (a wrapper, a custom alias), so every env name whose value equals the
   // resolved key joins the override too — kept out of the snapshot, which

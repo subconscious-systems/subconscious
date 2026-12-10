@@ -12,6 +12,7 @@ import {
 import { claudePickerSettings } from '../claude-picker.js';
 import {
   codexExcludeNames,
+  guardCodexPassthroughArgs,
   keyAliasNames,
   SNAPSHOT_EXCLUDE_OURS,
   unionExclude,
@@ -123,7 +124,7 @@ function splitSubagents(argv) {
   };
 }
 
-function codexConfig(env, file) {
+function codexConfig(env, file, user = codexExcludeNames(env)) {
   const config = {
     model: env.MODEL,
     model_provider: 'subconscious',
@@ -143,16 +144,16 @@ function codexConfig(env, file) {
   // exclude list. Windows has no run.sh version fallback: Codex has never
   // written PowerShell snapshots, and any version that starts writing them
   // honors the exclude list. A -c list replaces every exclude list the
-  // user configured — the user-level config.toml plus the project-scoped
-  // layers a trusted project adds (Codex keeps exactly one) — so all of
-  // their names are unioned in; a policy that cannot be read with
-  // certainty is left alone, with snapshots off.
+  // user configured — the user-level config.toml, its profile config
+  // files (<name>.config.toml), and the project-scoped layers a trusted
+  // project adds (Codex keeps exactly one) — so all of their names are
+  // unioned in; a policy that cannot be read with certainty is left
+  // alone, with snapshots off.
   // The launch env can carry the key under names subc does not set (a
   // wrapper, a custom alias), so every env name whose value equals the
   // resolved key is unioned in too — kept out of the snapshot, which is
   // also the environment its shell commands rebuild, while staying in the
   // Codex process environment.
-  const user = codexExcludeNames(env);
   if (user.status === 'unparsable') config['features.shell_snapshot'] = false;
   else
     config['shell_environment_policy.exclude'] = unionExclude(
@@ -180,6 +181,24 @@ async function codexLaunch(agent, argv, env, tempRoot) {
     ],
   });
   const resolved = resolveAgentEnv(agent, resolveInputs(agent, env, values));
+  // The user's own policy layers, read once: the exclude override below is
+  // built from them, and so is the passthrough guard.
+  const user = codexExcludeNames(resolved);
+  // A user -c override of the snapshot policy in the passthrough args
+  // lands after subc's own -c words, where Codex keeps the last value for
+  // a key, so it would silently replace the exclude list keeping the
+  // gateway key out of shell snapshots (openai/codex#30971), or re-enable
+  // the snapshots the launch turned off. Their exclude names merge into
+  // the still-last word; anything unmergeable forces snapshots off.
+  const guardedRest = guardCodexPassthroughArgs(
+    rest,
+    user.status === 'unparsable'
+      ? null
+      : unionExclude(SNAPSHOT_EXCLUDE_OURS, [
+          ...user.names,
+          ...keyAliasNames(resolved, resolved.SUBCONSCIOUS_API_KEY),
+        ]),
+  );
   // Internal snapshot-policy plumbing from the shared launch env never
   // reaches Codex; this launch builds its own exclude override above.
   delete resolved.SUBC_CODEX_USER_EXCLUDES;
@@ -208,7 +227,7 @@ async function codexLaunch(agent, argv, env, tempRoot) {
   try {
     const file = path.join(dir, 'models.json');
     await writeJson(file, catalog);
-    const config = codexConfig(resolved, file);
+    const config = codexConfig(resolved, file, user);
     if (subagents)
       Object.assign(config, {
         'features.multi_agent': true,
@@ -225,7 +244,7 @@ async function codexLaunch(agent, argv, env, tempRoot) {
       args: [
         ...(subagents ? ['-y', '@openai/codex@0.132.0'] : []),
         ...args,
-        ...rest,
+        ...guardedRest,
       ],
       env: resolved,
       cleanup,

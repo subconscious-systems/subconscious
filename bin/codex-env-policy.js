@@ -433,6 +433,137 @@ export function codexExcludeNames(
 }
 
 /**
+ * The names the ${SUBC_CODEX_USER_EXCLUDES} fragments carry, so a caller
+ * holding the rendered launch env can rebuild the exclude union without
+ * reading the user's config files a second time. The fragments are one
+ * `,<JSON string>` per name, the exact text the agent.json template splices
+ * into its exclude value.
+ */
+export function userExcludeFragmentNames(fragments) {
+  if (!fragments) return [];
+  return JSON.parse(`[${String(fragments).replace(/^,/, '')}]`);
+}
+
+/**
+ * The exclude union a codex launch passes, rebuilt from the launch env the
+ * launcher already computed, or null when the launch passes no override at
+ * all (the user's own policy could not be read with certainty, so the
+ * runbook leaves their config alone and writes no snapshot).
+ */
+export function snapshotExcludeUnion(env) {
+  if (env.SUBC_CODEX_SNAPSHOT_OFF === '1') return null;
+  return unionExclude(
+    SNAPSHOT_EXCLUDE_OURS,
+    userExcludeFragmentNames(env.SUBC_CODEX_USER_EXCLUDES),
+  );
+}
+
+// A -c assignment word starts with one of these when it overrides a piece
+// of the snapshot guard: the exclude list the launch unions in, or the
+// switch that decides whether a snapshot is written at all.
+const GUARDED_ASSIGNMENTS = [
+  ['shell_environment_policy.exclude=', 'exclude'],
+  ['features.shell_snapshot=', 'feature'],
+  ['shell_environment_policy=', 'policy'],
+];
+
+/**
+ * The flag text before a config assignment embedded in one word
+ * (-ckey=value, -c=key=value, --config=key=value), or null when the word is
+ * not an embedded assignment. A bare -c or --config is not one: its
+ * assignment is the next word.
+ */
+function embeddedFlagPrefix(word) {
+  for (const flag of ['--config', '-c']) {
+    if (!word.startsWith(flag) || word === flag) continue;
+    let rest = word.slice(flag.length);
+    if (rest.startsWith('=')) rest = rest.slice(1);
+    if (!rest) return null;
+    return word.slice(0, word.length - rest.length);
+  }
+  return null;
+}
+
+// A -c value Codex would read as an array of strings, or null. Codex parses
+// -c values as TOML, and a JSON array of strings is the form the two share;
+// anything else is treated as unmergeable.
+function parseStringArray(value) {
+  let parsed;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return null;
+  }
+  return Array.isArray(parsed) &&
+    parsed.every((name) => typeof name === 'string')
+    ? parsed
+    : null;
+}
+
+/**
+ * Rewrite passthrough codex args that would defeat the snapshot guard.
+ * subc's own -c words come before the passthrough args, and Codex keeps the
+ * last -c value for a key, so a user's own
+ * `-c shell_environment_policy.exclude=[...]` would silently replace
+ * subc's list and put the gateway key back into the mode-644 snapshot
+ * (openai/codex#30971), and `-c features.shell_snapshot=true` would
+ * re-enable the snapshots the launch turned off — on a Codex older than
+ * 0.158.0, or behind a policy it could not read, where nothing else keeps
+ * the key out. Their exclude names are kept: subc's union rides along in
+ * the same, still-last word. Anything that cannot be merged with certainty
+ * while the launch passes its own union — a list this reader cannot parse,
+ * or the policy in inline-table form — is rewritten to
+ * features.shell_snapshot=false, which no word after it can undo. `union`
+ * is the exclude list the launch itself passes, or null when it passes none
+ * (snapshots already off); then only the shell_snapshot overrides are
+ * rewritten, because a user's own exclude list can no longer leak anything
+ * once no snapshot is written.
+ */
+export function guardCodexPassthroughArgs(words, union) {
+  const out = [...words];
+  for (let i = 0; i < out.length; i++) {
+    const word = out[i];
+    let index;
+    let prefix;
+    if (word === '-c' || word === '--config') {
+      if (i + 1 >= out.length) continue; // dangling flag: Codex rejects it
+      index = ++i; // the next word is this flag's assignment
+      prefix = '';
+    } else {
+      prefix = embeddedFlagPrefix(word);
+      if (prefix === null) continue;
+      index = i;
+    }
+    const assignment = out[index].slice(prefix.length);
+    const guarded = GUARDED_ASSIGNMENTS.find(([lead]) =>
+      assignment.startsWith(lead),
+    );
+    if (!guarded) continue;
+    const [, kind] = guarded;
+    // A shell_snapshot override, true or false, must not re-enable what the
+    // launch turned off; nothing after this word can undo the rewrite.
+    if (kind === 'feature') {
+      out[index] = `${prefix}features.shell_snapshot=false`;
+      continue;
+    }
+    // The launch passes no override of its own (snapshots already off), so
+    // the user's own exclude word has nothing left to leak: it stays as
+    // they wrote it.
+    if (!union) continue;
+    let replacement = 'features.shell_snapshot=false';
+    if (kind === 'exclude') {
+      const theirs = parseStringArray(
+        assignment.slice('shell_environment_policy.exclude='.length),
+      );
+      if (theirs)
+        replacement = `shell_environment_policy.exclude=${JSON.stringify(unionExclude(union, theirs))}`;
+    }
+    out[index] = `${prefix}${replacement}`;
+  }
+  return out;
+}
+
+/**
  * Snapshot directories still holding old files with the gateway key:
  * launches before the exclude guard wrote the key into
  * ~/.codex/shell_snapshots (mode 644, readable by every other local
