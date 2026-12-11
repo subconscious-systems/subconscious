@@ -1,5 +1,14 @@
 # Changelog
 
+## [9.2.1](https://github.com/subconscious-systems/subconscious/compare/v9.2.0...v9.2.1) (2026-12-11)
+
+
+### Bug fixes
+
+* **copilot:** keep the API key and prompt out of launched argv ([06cbdcf](https://github.com/subconscious-systems/subconscious/commit/06cbdcfa3e9498736d4d3a72202bfc516571555d))
+* **launch:** stop a flag value from swallowing a following option (SUBCON-1117) ([9730cdc](https://github.com/subconscious-systems/subconscious/commit/9730cdc94e6e23fe0d00d169907c7b9fc97a3101))
+* **launch:** validate integer inputs before building a launch (SUBCON-1117) ([f197e16](https://github.com/subconscious-systems/subconscious/commit/f197e16dd32ee9e01acc0e3bc98fdea18321817d))
+
 ## [9.2.0](https://github.com/subconscious-systems/subconscious/compare/v9.1.1...v9.2.0) (2026-12-09)
 
 
