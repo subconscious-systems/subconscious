@@ -494,14 +494,22 @@ function headlessParts(rest) {
 // process list: an agent that kills processes matching a word from its task
 // would otherwise match subc or itself. It is read before anything starts, so
 // a missing prompt launches nothing.
-async function readStdinPrompt(argv, command) {
+async function readStdinPrompt(argv, agent) {
   if (argv[headlessPromptIndex(argv)] !== STDIN_PROMPT) return undefined;
+  // Reading stdin only hides the task when the agent takes its prompt on
+  // stdin; an agent that reads the prompt from argv would put the task
+  // straight back into a visible command line, so refuse instead.
+  if (!agent.launch.headless_stdin) {
+    throw new Error(
+      `Usage: subc ${agentCommandName(agent)} headless - is not supported: ${agent.name} takes its headless prompt as a command line argument, so the task text would be visible in a process list. Pass the prompt as an argument instead.`,
+    );
+  }
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
   const prompt = Buffer.concat(chunks).toString('utf8');
   if (!prompt.trim()) {
     throw new Error(
-      `Usage: subc ${command} headless - [args...] needs a prompt on stdin`,
+      `Usage: subc ${agentCommandName(agent)} headless - [args...] needs a prompt on stdin`,
     );
   }
   return prompt;
@@ -550,9 +558,7 @@ export async function runAgent(agent, argv, options = {}) {
 }
 
 async function launchAgent(agent, argv, profile, headless) {
-  const stdinPrompt = headless
-    ? await readStdinPrompt(argv, agentCommandName(agent))
-    : undefined;
+  const stdinPrompt = headless ? await readStdinPrompt(argv, agent) : undefined;
   // Arguments after -- belong to the agent, including its own --model.
   const boundary = separatorIndex(argv);
   const {

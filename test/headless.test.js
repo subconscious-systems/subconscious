@@ -633,6 +633,9 @@ test('a prompt of - is read from stdin and never reaches argv', async () => {
   for (const id of HEADLESS_AGENTS) {
     const agent = agentById(id);
     const { headless_argv: argv, headless_stdin: stdin } = agent.launch;
+    // An agent that takes its prompt as an argument cannot accept "-" without
+    // putting the task text back in its command line; the test below covers it.
+    if (!stdin) continue;
     PROMPT = PROMPTS[0];
     const result = await runSubc(
       [agentCommandName(agent), 'headless', '-', ...EXTRA],
@@ -644,9 +647,33 @@ test('a prompt of - is read from stdin and never reaches argv', async () => {
     matchArgv(argv, recorded);
     assert.equal(
       await fs.readFile(stdinFile, 'utf8'),
-      stdin ? stdin.replaceAll('{prompt}', PROMPT) : '',
+      stdin.replaceAll('{prompt}', PROMPT),
       id,
     );
+  }
+});
+
+test('a prompt of - for an agent that takes its prompt as an argument is refused before launching', async () => {
+  const argvAgents = HEADLESS_AGENTS.map((id) => agentById(id)).filter(
+    (agent) => !agent.launch.headless_stdin,
+  );
+  assert.ok(
+    argvAgents.length > 0,
+    'no headless agent takes its prompt as an argument',
+  );
+  for (const agent of argvAgents) {
+    const result = await runSubc(
+      [agentCommandName(agent), 'headless', '-'],
+      {},
+      'fix /app/pretrain.py',
+    );
+    assert.notEqual(result.status, 0, `${agent.name} accepted a stdin prompt`);
+    assert.match(
+      result.stderr,
+      /takes its headless prompt as a command line argument/,
+      `${agent.name}: ${result.stderr}`,
+    );
+    await assert.rejects(fs.access(argsFile), `${agent.name} launched anyway`);
   }
 });
 
