@@ -332,10 +332,11 @@ test('the Copilot hook ignores PreCompact and posts only conversation_ensure', a
     const bin = path.join(home, 'bin');
     const log = path.join(home, 'curl.log');
     await fs.mkdir(bin);
-    // A curl stand-in that records each posted body.
+    // A curl stand-in that records each posted body. The body arrives on
+    // stdin (--data-binary @-), so the stub cats stdin to the log.
     await fs.writeFile(
       path.join(bin, 'curl'),
-      `#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -d ] && printf '%s\\n---\\n' "$2" >> '${log}'; shift; done\n`,
+      `#!/bin/sh\ncat >> '${log}'\nprintf '\\n---\\n' >> '${log}'\n`,
       { mode: 0o755 },
     );
     const hook = new URL('../bin/runbook/copilot/hook.sh', import.meta.url)
