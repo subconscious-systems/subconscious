@@ -43,7 +43,9 @@ export function render(template, agent, env, extra = {}) {
 
 /**
  * Pull the agent's declared flags out of `args`, up to the first `--`, which
- * is dropped. Everything else passes through in order.
+ * is dropped. Everything else passes through in order. A flag never takes
+ * the next word as its value when it starts with `--`; pass such a value
+ * with `--flag=value` instead.
  */
 export function takeFlags(agent, args, { skip = [] } = {}) {
   const flags = new Map(
@@ -69,7 +71,7 @@ export function takeFlags(agent, args, { skip = [] } = {}) {
       values[input.name] = input.flag_value;
     } else if (equals > 0) {
       values[input.name] = arg.slice(equals + 1);
-    } else if (i + 1 < args.length) {
+    } else if (i + 1 < args.length && !args[i + 1].startsWith('--')) {
       values[input.name] = args[++i];
     } else {
       throw new Error(`${name} requires a value`);
