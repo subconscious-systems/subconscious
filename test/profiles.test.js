@@ -784,6 +784,46 @@ test('config accepts --platform-url updates', async () => {
   assert.equal(profile.values.PLATFORM_URL, 'https://platform-staging.example');
 });
 
+test('config validates and normalizes URL updates', async () => {
+  // Seed a real profile first: a rejected value must leave existing settings
+  // untouched, not merely avoid creating anything.
+  await profiles.ensureProfile('config-validate', 'secret');
+  await profiles.configCommand(
+    ['--gateway-url', 'https://gateway-staging.example'],
+    'config-validate',
+    { profileExplicit: true },
+  );
+  const before = await profiles.loadProfile('config-validate');
+
+  await assert.rejects(
+    profiles.configCommand(
+      ['--gateway-url', 'gateway-staging.example'],
+      'config-validate',
+      { profileExplicit: true },
+    ),
+    /Gateway URL must be a valid http:\/\/ or https:\/\/ URL/,
+  );
+  await assert.rejects(
+    profiles.configCommand(
+      ['--platform-url', 'https://platform-staging.example?invalid=true'],
+      'config-validate',
+      { profileExplicit: true },
+    ),
+    /Platform URL cannot contain a query string or fragment/,
+  );
+  const after = await profiles.loadProfile('config-validate');
+  assert.equal(after.values.GATEWAY_URL, before.values.GATEWAY_URL);
+  assert.equal(after.values.PLATFORM_URL, before.values.PLATFORM_URL);
+
+  await profiles.configCommand(
+    ['--gateway-url', 'https://gateway-staging.example/'],
+    'normalized-gateway-config',
+    { profileExplicit: true },
+  );
+  const profile = await profiles.loadProfile('normalized-gateway-config');
+  assert.equal(profile.values.GATEWAY_URL, 'https://gateway-staging.example');
+});
+
 test('saving a profile again adds no settings the template leaves out', async () => {
   const first = await profiles.ensureProfile('stable', 'sk-stable');
   const before = await fs.readFile(first.path, 'utf-8');
