@@ -48,8 +48,10 @@ const FIXTURES = {
     ],
     carrier: 'SUBCONSCIOUS_API_KEY',
     // Codex's OpenAI credential stays empty, so a launch switched back to
-    // OpenAI has no key to send.
-    unset: ['CODEX_API_KEY'],
+    // OpenAI has no key to send. API_KEY and SUBC_API_KEY travel the same
+    // way: Codex reads only SUBCONSCIOUS_API_KEY, and any other name would
+    // sit in its shell snapshots (openai/codex#30971).
+    unset: ['CODEX_API_KEY', 'API_KEY', 'SUBC_API_KEY'],
     entry: (box) => ({
       driver: 'codex',
       displayName: 'Subconscious (Codex)',
