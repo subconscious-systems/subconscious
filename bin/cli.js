@@ -150,7 +150,8 @@ ${agents}
   ${c.bold}Network${c.reset}
     Behind a proxy or a TLS-inspecting firewall? Run ${c.cyan}subc login help${c.reset}.
 
-  ${c.dim}Use subc <command> help for command-specific usage.${c.reset}
+  ${c.dim}Need a hand? Run ${c.reset}${c.cyan}subc <command> help${c.reset}${c.dim} for command-specific usage,${c.reset}
+  ${c.dim}or read the docs at ${c.reset}${c.cyan}https://docs.subconscious.dev${c.reset}${c.dim}.${c.reset}
 `);
 }
 
