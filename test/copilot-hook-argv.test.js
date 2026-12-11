@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -152,4 +153,45 @@ test('the Copilot hook keeps the API key and prompt out of the argv of every pro
     workspace: 'subconscious',
     hook_event_name: 'UserPromptSubmit',
   });
+});
+
+test('the Copilot hook still reports the prompt to the gateway over real curl', async () => {
+  const reports = [];
+  const server = http.createServer((request, response) => {
+    let body = '';
+    request.setEncoding('utf8');
+    request.on('data', (chunk) => {
+      body += chunk;
+    });
+    request.on('end', () => {
+      reports.push({ url: request.url, headers: request.headers, body });
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end('{}');
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const port = server.address().port;
+    const home = await fs.mkdtemp(path.join(testDir, 'report-'));
+    // Real curl and real jq: no spies on PATH for this test.
+    const env = {
+      ...process.env,
+      HOME: home,
+      SUBCONSCIOUS_GATEWAY_URL: `http://127.0.0.1:${port}`,
+      SUBCONSCIOUS_API_KEY: apiKey,
+      SUBCONSCIOUS_HOOKS_ENV: path.join(home, 'missing.env'),
+    };
+    const reportedPrompt = 'line one\nline "two"';
+    const result = await fireHook(env, inputFor(reportedPrompt));
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(reports.length, 1);
+    assert.equal(reports[0].url, '/v1/agent-hooks');
+    assert.equal(reports[0].headers.authorization, `Bearer ${apiKey}`);
+    assert.equal(reports[0].headers['content-type'], 'application/json');
+    assert.equal(reports[0].headers['x-subconscious-client'], 'copilot');
+    assert.equal(JSON.parse(reports[0].body).prompt, reportedPrompt);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
 });
