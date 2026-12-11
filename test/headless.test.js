@@ -82,7 +82,7 @@ function matchArgv(expected, actual) {
   assert.equal(j, actual.length, `unexpected trailing argv: ${actual}`);
 }
 
-async function runSubc(args, extraEnv = {}) {
+async function runSubc(args, extraEnv = {}, input = CALLER_STDIN) {
   const home = await fs.mkdtemp(path.join(testDir, 'home-'));
   const fetchLog = path.join(home, 'fetches');
   const preload = path.join(home, 'record-fetch.mjs');
@@ -101,7 +101,7 @@ globalThis.fetch = async (url) => {
     ['--import', preload, path.join(ROOT, 'bin/cli.js'), ...args],
     {
       encoding: 'utf8',
-      input: CALLER_STDIN,
+      input,
       env: {
         ...process.env,
         PATH: `${binDir}:${process.env.PATH}`,
@@ -627,4 +627,67 @@ test('headless sends every harness to the given endpoint, key, and model', async
       assert.equal(env.ANTHROPIC_BASE_URL, endpoint);
     }
   }
+});
+
+test('a prompt of - is read from stdin and never reaches argv', async () => {
+  for (const id of HEADLESS_AGENTS) {
+    const agent = agentById(id);
+    const { headless_argv: argv, headless_stdin: stdin } = agent.launch;
+    // An agent that takes its prompt as an argument cannot accept "-" without
+    // putting the task text back in its command line; the test below covers it.
+    if (!stdin) continue;
+    PROMPT = PROMPTS[0];
+    const result = await runSubc(
+      [agentCommandName(agent), 'headless', '-', ...EXTRA],
+      {},
+      PROMPT,
+    );
+    assert.equal(result.status, 0, `${id}: ${result.stderr}`);
+    const recorded = await recordedArgv();
+    matchArgv(argv, recorded);
+    assert.equal(
+      await fs.readFile(stdinFile, 'utf8'),
+      stdin.replaceAll('{prompt}', PROMPT),
+      id,
+    );
+  }
+});
+
+test('a prompt of - for an agent that takes its prompt as an argument is refused before launching', async () => {
+  const argvAgents = HEADLESS_AGENTS.map((id) => agentById(id)).filter(
+    (agent) => !agent.launch.headless_stdin,
+  );
+  assert.ok(
+    argvAgents.length > 0,
+    'no headless agent takes its prompt as an argument',
+  );
+  for (const agent of argvAgents) {
+    const result = await runSubc(
+      [agentCommandName(agent), 'headless', '-'],
+      {},
+      'fix /app/pretrain.py',
+    );
+    assert.notEqual(result.status, 0, `${agent.name} accepted a stdin prompt`);
+    assert.match(
+      result.stderr,
+      /takes its headless prompt as a command line argument/,
+      `${agent.name}: ${result.stderr}`,
+    );
+    await assert.rejects(fs.access(argsFile), `${agent.name} launched anyway`);
+  }
+});
+
+test('claude gets its prompt on stdin, so the task is in no process list', async () => {
+  PROMPT = 'fix /app/pretrain.py';
+  const result = await runSubc(['claude', 'headless', '-'], {}, PROMPT);
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(!(await recordedArgv()).some((word) => word.includes('pretrain')));
+  assert.equal(await fs.readFile(stdinFile, 'utf8'), PROMPT);
+});
+
+test('a prompt of - with nothing on stdin is refused before launching', async () => {
+  const result = await runSubc(['claude', 'headless', '-'], {}, ' \n');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /needs a prompt on stdin/);
+  await assert.rejects(fs.access(argsFile), 'claude launched anyway');
 });
