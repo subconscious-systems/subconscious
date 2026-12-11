@@ -534,6 +534,60 @@ test('Codex on Windows guards user -c snapshot overrides', async (t) => {
   );
 });
 
+test('Codex on Windows turns shell snapshots off for old Codex', async (t) => {
+  // Codex applies shell_environment_policy.exclude to snapshots only
+  // since 0.158.0 (openai/codex#48099), and the Windows binary of older
+  // versions writes PowerShell snapshots all the same, so the exclude
+  // list alone would leave the gateway key on disk
+  // (openai/codex#30971). The launcher probes the installed version the
+  // way the runbook does and turns the feature off on anything older —
+  // a pre-release of 0.158.0 included — and on a version it cannot read,
+  // while the exclude list still filters the tool environment.
+  const root = await temporary(t);
+  const launch = (version) =>
+    windowsLaunch('codex', [], env, {
+      tempRoot: root,
+      codexVersion: () => version,
+    });
+  for (const version of ['0.143.0', '0.157.9', '0.158.0-rc.2', '']) {
+    const old = await launch(version);
+    t.after(old.cleanup);
+    assert.ok(
+      old.args.includes('features.shell_snapshot=false'),
+      `${version} must turn snapshots off: ${old.args.join(' ')}`,
+    );
+    assert.ok(
+      old.args.some((arg) =>
+        arg.startsWith('shell_environment_policy.exclude='),
+      ),
+      `${version} keeps the exclude list for the tool environment: ${old.args.join(' ')}`,
+    );
+  }
+  for (const version of ['0.158.0', '0.169.0']) {
+    const recent = await launch(version);
+    t.after(recent.cleanup);
+    assert.ok(
+      !recent.args.includes('features.shell_snapshot=false'),
+      `${version} honors the exclude list and needs no flag: ${recent.args.join(' ')}`,
+    );
+  }
+  // --subagents runs a pinned 0.132.0 Codex through npx, older than the
+  // gate whatever is installed, so snapshots go off without a probe.
+  const pinned = await windowsLaunch('codex', ['--subagents'], env, {
+    tempRoot: root,
+    codexVersion: () => '0.169.0',
+  });
+  t.after(pinned.cleanup);
+  assert.ok(
+    pinned.args.includes('@openai/codex@0.132.0'),
+    pinned.args.join(' '),
+  );
+  assert.ok(
+    pinned.args.includes('features.shell_snapshot=false'),
+    pinned.args.join(' '),
+  );
+});
+
 test('invalid Codex flags cannot leave temp files', async (t) => {
   const root = await temporary(t);
   await assert.rejects(
