@@ -44,11 +44,11 @@ const exists = (file) =>
   );
 
 /** What the file yields when a shell sources it, plus whether it ran anything. */
-async function sourceAndRead(file, marker) {
+async function sourceAndRead(file, marker, extraEnv = {}) {
   const result = spawnSync(
     'bash',
     ['-c', 'source "$1"; printf %s "$SUBCONSCIOUS_API_KEY"', 'bash', file],
-    { encoding: 'utf8' },
+    { encoding: 'utf8', env: { ...process.env, ...extraEnv } },
   );
   return { value: result.stdout, ran: await exists(marker) };
 }
@@ -87,6 +87,41 @@ test('Copilot hook env file round-trips a key containing a quote', async () => {
     (await fs.stat(envFile)).mode & 0o777,
     0o600,
     'the env file is not mode 600',
+  );
+});
+
+test('Copilot hook env file round-trips a quote key under pre-4.3 bash quoting', async () => {
+  // macOS still ships bash 3.2, where a backslash in a pattern-substitution
+  // replacement is literal. subc_shell_quote first relied on that backslash
+  // handling, so on bash older than 4.3 every quote in the key became \'\'\'
+  // and the hook env file failed to source — the same credential loss the
+  // raw interpolation caused. BASH_COMPAT makes bash 4.4 and later apply the
+  // pre-4.3 replacement rules; real 3.2 ignores the variable and has them
+  // natively, so this install is covered on both platforms.
+  const home = path.join(testDir, 'copilot-home-compat32');
+  await createVsCodeUserDirectory(home);
+  const marker = path.join(testDir, 'copilot-executed-compat32');
+  const key = awkwardKey(marker);
+  const result = runSync(
+    setupCommand(
+      'copilot',
+      ['install', '--api-key', key],
+      baseEnv({ HOME: home, BASH_COMPAT: '32' }),
+    ),
+  );
+  assert.equal(result.status, 0, result.stderr);
+
+  const envFile = path.join(home, '.copilot', 'subconscious-hooks.env');
+  assert.ok(await exists(envFile), 'copilot install wrote no env file');
+
+  const { value, ran } = await sourceAndRead(envFile, marker, {
+    BASH_COMPAT: '32',
+  });
+  assert.equal(ran, false, 'the sourced env file executed part of the key');
+  assert.equal(
+    value,
+    key,
+    'the env file did not round-trip the key under pre-4.3 quoting',
   );
 });
 

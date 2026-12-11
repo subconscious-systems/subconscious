@@ -20,8 +20,20 @@ subc_model_supports_vision() {
 # no credentials; a balanced pair runs what follows as a command. ' is the
 # only character affected — a newline and every metacharacter are already
 # literal between single quotes. This round-trips any byte.
+#
+# The escape is built by splitting on quotes and appending '\'' around each
+# one, never by a ${var/pat/repl} replacement: bash before 4.3 (macOS still
+# ships 3.2) keeps backslashes in a replacement literal, which turns every
+# quote in the value into \'\'\' and corrupts the file exactly the same way
+# the raw interpolation did.
 subc_shell_quote() {
-  printf "'%s'" "${1//\'/\'\\\'\'}"
+  local rest=$1 quoted=
+  while [[ $rest == *"'"* ]]; do
+    quoted+="${rest%%"'"*}"
+    quoted+="'\''"
+    rest=${rest#*"'"}
+  done
+  printf "'%s%s'" "$quoted" "$rest"
 }
 
 # One `export NAME=VALUE` line, quoted.
