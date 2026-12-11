@@ -37,11 +37,15 @@ post_hook() {
   if [[ -z "$payload" ]]; then
     return 0
   fi
-  curl -sS -m 2 \
-    -H "Authorization: Bearer ${API_KEY}" \
+  # The key and body stay out of curl's argv, which any local user can read
+  # from ps. printf is a builtin, so neither value reaches an exec'd argv;
+  # the header is read from the process substitution's file, and the body
+  # arrives on stdin.
+  printf '%s' "$payload" | curl -sS -m 2 \
+    -H @<(printf 'Authorization: Bearer %s\n' "$API_KEY") \
     -H "Content-Type: application/json" \
     -H "x-subconscious-client: copilot" \
-    -d "$payload" \
+    --data-binary @- \
     "${GATEWAY_URL%/}/v1/agent-hooks" >/dev/null 2>&1 || true
 }
 
@@ -84,16 +88,18 @@ if [[ -z "$PROMPT" ]]; then
   fail_open
 fi
 
-ENSURE_PAYLOAD="$(jq -n \
+# The prompt reaches jq through its environment, read back with env.PROMPT,
+# so it never appears in jq's argv where any local user could read it from
+# ps. The other values are not secrets.
+ENSURE_PAYLOAD="$(PROMPT="$PROMPT" jq -n \
   --arg event "conversation_ensure" \
   --arg conversation_id "$SESSION_ID" \
-  --arg prompt "$PROMPT" \
   --arg workspace "$WORKSPACE" \
   --arg hook_event_name "$HOOK_EVENT" \
   '{
     event: $event,
     conversation_id: $conversation_id,
-    prompt: $prompt,
+    prompt: env.PROMPT,
     workspace: (if $workspace == "" then null else $workspace end),
     hook_event_name: $hook_event_name
   } | with_entries(select(.value != null))'
