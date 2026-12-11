@@ -146,19 +146,26 @@ require_cmds() {
 write_config() {
   mkdir -p "$PI_DIR"
   local base_url="${GATEWAY_URL%/}/v1"
+  # Built with jq --arg, not a heredoc: the key and the URL are user-supplied and
+  # a quote or backslash in either produced a models.json jq then rejected, or
+  # one it accepted with an extra field. MODEL_ENTRIES_JSON is a bare
+  # comma-joined list, so the array brackets go on here.
+  local models_json='[]'
+  if [[ -n "$MODEL_ENTRIES_JSON" ]]; then
+    models_json="[${MODEL_ENTRIES_JSON}]"
+  fi
   local provider
-  provider=$(cat <<EOF
-{
-  "baseUrl": "${base_url}",
-  "api": "openai-completions",
-  "apiKey": "${API_KEY}",
-  "headers": {
-    "x-subconscious-client": "pi"
-  },
-  "models": [${MODEL_ENTRIES_JSON}]
-}
-EOF
-)
+  provider=$(jq -n \
+    --arg baseUrl "$base_url" \
+    --arg apiKey "$API_KEY" \
+    --argjson models "$models_json" \
+    '{
+      baseUrl: $baseUrl,
+      api: "openai-completions",
+      apiKey: $apiKey,
+      headers: { "x-subconscious-client": "pi" },
+      models: $models
+    }') || return 1
   if [[ -f "$MODELS_JSON" ]]; then
     local tmp
     tmp="$(mktemp)"
