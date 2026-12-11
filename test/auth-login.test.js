@@ -225,9 +225,28 @@ test('login does not pass the platform URL through a shell', {
       SUBCONSCIOUS_API_KEY: '',
     },
   });
-  await new Promise((resolve) => child.on('close', resolve));
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (chunk) => (stdout += chunk));
+  child.stderr.on('data', (chunk) => (stderr += chunk));
+  const exitCode = await new Promise((resolve) =>
+    child.on('close', (code) => resolve(code)),
+  );
   await new Promise((resolve) => server.close(resolve));
 
+  // Two-sided guard: login must actually reach the browser opener (a failed
+  // registerDeviceLogin exits 1 before any opener step), and the URL must
+  // reach that opener as one argument, never through a shell.
+  assert.equal(
+    exitCode,
+    0,
+    `login exited ${exitCode} before opening the browser: ${stderr}`,
+  );
+  assert.match(
+    stdout,
+    /Opening browser to sign in\.\.\./,
+    'login did not reach the browser opener step',
+  );
   assert.equal(
     await fs.access(marker).then(
       () => true,
