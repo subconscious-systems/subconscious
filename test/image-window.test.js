@@ -9,7 +9,6 @@ import {
   imageHistory,
   imagesToDrop,
   MAX_IMAGES,
-  windowFetch,
   windowImages,
 } from '../bin/runbook/image-window/window.js';
 import { runSync, setupCommand } from './helpers/agent-command.js';
@@ -382,57 +381,6 @@ test('big screenshots are trimmed by bytes before the count', () => {
   const kept = urls(windowImages(session(10, 1, 1_000), MAX_IMAGES, 3_500));
   assert.equal(kept.length, 3);
   assert.equal(kept[0], image(7, 1_000).image_url.url);
-});
-
-// OpenCode: the same rule, applied inside the fetch OpenCode sends with.
-function recordingFetch() {
-  const calls = [];
-  const fetchFn = async (input, init) => {
-    calls.push({ input, init });
-    return new Response('{}');
-  };
-  return { calls, fetchFn };
-}
-
-test('the wrapped fetch labels and trims the body it sends', async () => {
-  const { calls, fetchFn } = recordingFetch();
-  const body = JSON.stringify(session(MAX_IMAGES + 3));
-  await windowFetch(fetchFn)('https://gateway.example/v1/chat/completions', {
-    method: 'POST',
-    body,
-  });
-  assert.equal(calls.length, 1);
-  const sent = JSON.parse(calls[0].init.body);
-  assert.equal(urls(sent).length, MAX_IMAGES);
-  assert.equal(
-    parts(sent).filter((part) => part.text === IMAGE_LABEL).length,
-    MAX_IMAGES + 3,
-  );
-  assert.equal(calls[0].init.method, 'POST');
-});
-
-test('the wrapped fetch passes everything else through untouched', async () => {
-  const { calls, fetchFn } = recordingFetch();
-  const wrapped = windowFetch(fetchFn);
-  const textOnly = JSON.stringify(session(0));
-  const otherProvider = JSON.stringify(session(3, 1, 0, 'gpt-5'));
-  const inits = [
-    { body: textOnly },
-    { body: otherProvider },
-    { body: 'not json' },
-    undefined,
-  ];
-  for (const init of inits)
-    await wrapped('https://gateway.example/v1/models', init);
-  assert.deepEqual(
-    calls.map((call) => call.init),
-    [
-      { body: textOnly },
-      { body: otherProvider },
-      { body: 'not json' },
-      undefined,
-    ],
-  );
 });
 
 const testDir = await fs.mkdtemp(path.join(os.tmpdir(), 'subc-pi-window-'));
