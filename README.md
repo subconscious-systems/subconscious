@@ -247,7 +247,7 @@ The endpoint must speak the same APIs as the Subconscious gateway: Anthropic Mes
 
 | Agent | Runs |
 | --- | --- |
-| `claude` | `claude -p -- PROMPT` |
+| `claude` | `claude -p`, with the prompt on stdin |
 | `codex` | `codex exec -- PROMPT` |
 | `opencode` | `opencode run`, with the prompt on stdin |
 | `pi` | `pi --print`, with the prompt on stdin |

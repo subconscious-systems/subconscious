@@ -650,6 +650,14 @@ test('a prompt of - is read from stdin and never reaches argv', async () => {
   }
 });
 
+test('claude gets its prompt on stdin, so the task is in no process list', async () => {
+  PROMPT = 'fix /app/pretrain.py';
+  const result = await runSubc(['claude', 'headless', '-'], {}, PROMPT);
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(!(await recordedArgv()).some((word) => word.includes('pretrain')));
+  assert.equal(await fs.readFile(stdinFile, 'utf8'), PROMPT);
+});
+
 test('a prompt of - with nothing on stdin is refused before launching', async () => {
   const result = await runSubc(['claude', 'headless', '-'], {}, ' \n');
   assert.notEqual(result.status, 0);
