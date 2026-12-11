@@ -253,11 +253,11 @@ The endpoint must speak the same APIs as the Subconscious gateway: Anthropic Mes
 | `pi` | `pi --print`, with the prompt on stdin |
 | `dsh` | `dsh --profile headless`, with the prompt on stdin |
 
-The prompt is always the argument after `headless`, including for `dsh`, which no longer reads a task piped into subc. Where the table says stdin, subc passes the prompt that way so it reaches the agent unchanged even when it starts with `-` or `@`. On Windows only `dsh` supports headless runs.
+The prompt is always the argument after `headless`, including for `dsh`, which no longer reads a task piped into subc. A prompt of `-` is the exception: subc then reads the prompt from its own stdin, so the task text is not in subc's command line either. Where the table says stdin, subc passes the prompt that way. It then reaches the agent unchanged even when it starts with `-` or `@`, and it is not in the agent's command line, where a process list shows it. On Windows only `dsh` supports headless runs.
 
 The exit status is the agent's own. Pi 1.0.1 exits 1 when the model request fails in its default text output, but 0 with `--mode json`, so check its JSON output for errors. Pi also trims whitespace around a prompt it reads from stdin.
 
-A blank prompt, and `-h` or `--help` anywhere in a headless run, are refused so a scripted run never reports success without doing the task.
+A blank prompt, a `-` prompt with nothing on stdin, and `-h` or `--help` anywhere in a headless run, are refused so a scripted run never reports success without doing the task.
 
 Stopping subc with SIGTERM or SIGHUP stops the agent too. SIGKILL cannot be forwarded, so a runner that may kill subc should start it in its own process group and kill the group.
 
