@@ -45,6 +45,41 @@ export const SNAPSHOT_EXCLUDE_OURS = [
   'SUBC_API_KEY',
 ];
 
+// The first Codex release that applies shell_environment_policy.exclude to
+// shell snapshots (openai/codex#48099). The runbook gate in
+// bin/runbook/codex/run.sh compares against the same version.
+const SNAPSHOT_EXCLUDE_SINCE = [0, 158, 0];
+
+/**
+ * The installed Codex version from `codex --version` output, pre-release
+ * suffix included, or '' when none is readable — the caller's signal to
+ * fail closed.
+ */
+export function parseCodexVersion(text) {
+  const match = /(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/.exec(String(text));
+  return match ? match[1] : '';
+}
+
+/**
+ * True when a parsed Codex version predates the snapshot exclude fix
+ * (openai/codex#48099), so its snapshots ignore
+ * shell_environment_policy.exclude and must be turned off instead. A
+ * pre-release of the fix's own version is cut from before the fix and
+ * counts as old; a version this reader cannot parse fails closed the same
+ * way, so a wrapper hiding or reformatting `codex --version` cannot
+ * silently re-enable snapshots.
+ */
+export function codexSnapshotVersionOld(version) {
+  const match = /^(\d+)\.(\d+)\.(\d+)(-.+)?$/.exec(String(version).trim());
+  if (!match) return true;
+  for (let i = 0; i < SNAPSHOT_EXCLUDE_SINCE.length; i++) {
+    const part = Number(match[i + 1]);
+    if (part < SNAPSHOT_EXCLUDE_SINCE[i]) return true;
+    if (part > SNAPSHOT_EXCLUDE_SINCE[i]) return false;
+  }
+  return match[4] !== undefined; // a pre-release of the fix's own version
+}
+
 /**
  * Parse config.toml text for the top-level shell_environment_policy.exclude
  * patterns: `none` when the policy sets no exclude, `ok` with the decoded
@@ -438,11 +473,14 @@ export function snapshotExcludeUnion(env) {
 
 // A -c assignment word starts with one of these when it overrides a piece
 // of the snapshot guard: the exclude list the launch unions in, or the
-// switch that decides whether a snapshot is written at all.
+// switch that decides whether a snapshot is written at all — including a
+// whole `features` or `shell_environment_policy` table, whose nested keys
+// Codex reads the same way.
 const GUARDED_ASSIGNMENTS = [
   ['shell_environment_policy.exclude=', 'exclude'],
   ['features.shell_snapshot=', 'feature'],
   ['shell_environment_policy=', 'policy'],
+  ['features=', 'features'],
 ];
 
 /**
@@ -462,20 +500,224 @@ function embeddedFlagPrefix(word) {
   return null;
 }
 
-// A -c value Codex would read as an array of strings, or null. Codex parses
-// -c values as TOML, and a JSON array of strings is the form the two share;
-// anything else is treated as unmergeable.
-function parseStringArray(value) {
-  let parsed;
-  try {
-    parsed = JSON.parse(value);
-  } catch {
+// A one-line TOML string: "…" with the same backslash escapes the config
+// reader accepts, or '…' verbatim. Returns the decoded content, or null
+// when the text ends inside the string or carries an unknown escape.
+function readInlineTomlString(src, at) {
+  let i = at;
+  const quote = src[i];
+  i++;
+  let out = '';
+  for (;;) {
+    if (i >= src.length || src[i] === '\n') return null;
+    const c = src[i];
+    if (c === quote) return { text: out, end: i + 1 };
+    if (c === '\\' && quote === '"') {
+      i++;
+      if (i >= src.length) return null;
+      const e = src[i++];
+      const simple = {
+        b: '\b',
+        t: '\t',
+        n: '\n',
+        f: '\f',
+        r: '\r',
+        '"': '"',
+        '\\': '\\',
+      };
+      if (e in simple) out += simple[e];
+      else if (e === 'u' || e === 'U') {
+        const width = e === 'u' ? 4 : 8;
+        const hex = src.slice(i, i + width);
+        if (hex.length < width || !/^[0-9a-fA-F]+$/.test(hex)) return null;
+        out += String.fromCodePoint(parseInt(hex, 16));
+        i += width;
+      } else return null; // unknown escape: not certain what Codex sees
+    } else {
+      out += c;
+      i++;
+    }
+  }
+}
+
+// A -c value Codex would read as a TOML array of strings beyond the JSON
+// forms: single-quoted literal strings, a trailing comma, and whitespace
+// (newlines included) between elements. Returns the strings, or null when
+// the value is anything this reader cannot read with certainty.
+function parseTomlStringArray(value) {
+  const src = String(value);
+  let i = 0;
+  const skipWs = () => {
+    while (i < src.length && /[\t\n\r ]/.test(src[i])) i++;
+  };
+  skipWs();
+  if (src[i] !== '[') return null;
+  i++;
+  const names = [];
+  for (;;) {
+    skipWs();
+    if (i >= src.length) return null;
+    if (src[i] === ']') {
+      i++;
+      break;
+    }
+    if (src[i] !== '"' && src[i] !== "'") return null;
+    const part = readInlineTomlString(src, i);
+    if (part === null) return null;
+    names.push(part.text);
+    i = part.end;
+    skipWs();
+    if (src[i] === ',') {
+      i++;
+      continue;
+    }
+    if (src[i] === ']') {
+      i++;
+      break;
+    }
     return null;
   }
-  return Array.isArray(parsed) &&
-    parsed.every((name) => typeof name === 'string')
-    ? parsed
-    : null;
+  skipWs();
+  return i === src.length ? names : null;
+}
+
+// A -c value Codex would read as an array of strings, or null. Codex parses
+// -c values as TOML, and a JSON array of strings is the form the two share;
+// the TOML-only forms (single quotes, trailing commas) are read too, and
+// anything else is treated as unmergeable.
+function parseStringArray(value) {
+  try {
+    const parsed = JSON.parse(value);
+    if (Array.isArray(parsed) && parsed.every((n) => typeof n === 'string'))
+      return parsed;
+  } catch {
+    // Not JSON: Codex reads TOML, whose arrays allow more than JSON's.
+  }
+  return parseTomlStringArray(value);
+}
+
+/**
+ * The raw value text of a top-level key in a TOML inline table, 'absent'
+ * when the key is not there, or null when the table cannot be scanned with
+ * certainty. Only whole keys count: strings inside values are skipped, so
+ * key-looking text inside a value cannot masquerade as a setting.
+ */
+function inlineTableValue(text, wanted) {
+  const src = String(text);
+  let i = 0;
+  const skipWs = () => {
+    while (i < src.length && /[\t ]/.test(src[i])) i++;
+  };
+  // One key: bare characters with dots, quoted parts included, so
+  // {"shell_snapshot"=true} and {a.b=1} read the way Codex reads them.
+  const readKey = () => {
+    let name = '';
+    for (;;) {
+      skipWs();
+      if (i >= src.length || src[i] === '\n') return null;
+      if (src[i] === '"' || src[i] === "'") {
+        const part = readInlineTomlString(src, i);
+        if (part === null) return null;
+        name += part.text;
+        i = part.end;
+        continue;
+      }
+      if (/[A-Za-z0-9_-]/.test(src[i])) {
+        name += src[i++];
+        continue;
+      }
+      if (src[i] === '.' && name !== '' && !name.endsWith('.')) {
+        name += '.';
+        i++;
+        continue;
+      }
+      return name === '' ? null : name;
+    }
+  };
+  // One value: a string, an array or inline table (strings inside skipped),
+  // or a bare value running to the key's end. Returns the raw value text,
+  // or null when the text ends inside it.
+  const scanValue = () => {
+    const start = i;
+    const c = src[i];
+    if (c === '"' || c === "'") {
+      const part = readInlineTomlString(src, i);
+      if (part === null) return null;
+      i = part.end;
+      return src.slice(start, i).trim();
+    }
+    if (c === '[' || c === '{') {
+      const close = c === '[' ? ']' : '}';
+      const open = c;
+      let depth = 0;
+      for (;;) {
+        if (i >= src.length) return null;
+        const d = src[i];
+        if (d === '"' || d === "'") {
+          const part = readInlineTomlString(src, i);
+          if (part === null) return null;
+          i = part.end;
+          continue;
+        }
+        if (d === '\n') return null; // inline values are one line
+        if (d === close) {
+          depth--;
+          i++;
+          if (depth === 0) return src.slice(start, i).trim();
+          continue;
+        }
+        if (d === open) {
+          depth++;
+          i++;
+          continue;
+        }
+        i++;
+      }
+    }
+    while (i < src.length && src[i] !== ',' && src[i] !== '}') {
+      if (src[i] === '"' || src[i] === "'" || src[i] === '\n') return null;
+      i++;
+    }
+    if (i >= src.length) return null;
+    return src.slice(start, i).trim();
+  };
+  skipWs();
+  if (src[i] !== '{') return null;
+  i++;
+  let found = 'absent';
+  let seen = false;
+  skipWs();
+  if (src[i] === '}') {
+    i++;
+  } else {
+    for (;;) {
+      const key = readKey();
+      if (key === null) return null;
+      skipWs();
+      if (src[i] !== '=') return null;
+      i++;
+      skipWs();
+      const value = scanValue();
+      if (value === null) return null;
+      if (key === wanted) {
+        if (seen) return null; // a duplicate key: not certain what Codex does
+        seen = true;
+        found = value;
+      }
+      skipWs();
+      if (src[i] === ',') {
+        i++;
+        continue;
+      }
+      if (src[i] === '}') {
+        i++;
+        break;
+      }
+      return null;
+    }
+  }
+  skipWs();
+  return i === src.length ? found : null;
 }
 
 /**
@@ -491,14 +733,26 @@ function parseStringArray(value) {
  * their names are kept, with subc's union merged into the same, still-last
  * word. Anything that cannot be merged with certainty while the launch
  * passes its own union — a list this reader cannot parse, or the policy in
- * inline-table form — is rewritten to features.shell_snapshot=false, which
- * no word after it can undo. `union` is the exclude list the launch itself
- * passes, or null when it passes none (snapshots already off); then only
- * the shell_snapshot overrides are rewritten, because a user's own exclude
- * list can no longer leak anything once no snapshot is written.
+ * inline-table form — is kept exactly as they wrote it, so it still
+ * filters the tool environment the way they configured, and a
+ * features.shell_snapshot=false word of subc's own is inserted right
+ * after it, which no later word can leave undone. A whole features table
+ * gets the same treatment when it sets shell_snapshot to anything but
+ * false, whatever the union: a table that re-enables snapshots is guarded
+ * even when the launch passes no override of its own. `union` is the
+ * exclude list the launch itself passes, or null when it passes none
+ * (snapshots already off); then the user's own exclude words have nothing
+ * left to leak and only the snapshot switches are rewritten.
  */
 export function guardCodexPassthroughArgs(words, union) {
   const out = [...words];
+  // Keep the user's guarded word as they wrote it, and force snapshots off
+  // in a word of subc's own right after it: Codex keeps the last value per
+  // key, so their word still governs the tool environment while no
+  // snapshot is written at all.
+  const forceOffAfter = (index) => {
+    out.splice(index + 1, 0, '-c', 'features.shell_snapshot=false');
+  };
   for (let i = 0; i < out.length; i++) {
     const word = out[i];
     let index;
@@ -524,19 +778,40 @@ export function guardCodexPassthroughArgs(words, union) {
       out[index] = `${prefix}features.shell_snapshot=false`;
       continue;
     }
+    // A whole features table can carry settings of the user's that have
+    // nothing to do with snapshots, so it stays exactly as they wrote it
+    // unless it sets shell_snapshot to anything but false — then the
+    // force-off word right after it overrides that key alone and their
+    // other settings survive. A table this reader cannot scan with
+    // certainty fails closed the same way.
+    if (kind === 'features') {
+      const snapshot = inlineTableValue(
+        assignment.slice('features='.length),
+        'shell_snapshot',
+      );
+      if (snapshot !== 'false' && snapshot !== 'absent') forceOffAfter(index);
+      continue;
+    }
     // The launch passes no override of its own (snapshots already off), so
     // the user's own exclude word has nothing left to leak: it stays as
     // they wrote it.
     if (!union) continue;
-    let replacement = 'features.shell_snapshot=false';
     if (kind === 'exclude') {
       const theirs = parseStringArray(
         assignment.slice('shell_environment_policy.exclude='.length),
       );
-      if (theirs)
-        replacement = `shell_environment_policy.exclude=${JSON.stringify(unionExclude(union, theirs))}`;
+      if (theirs) {
+        out[index] =
+          `${prefix}shell_environment_policy.exclude=${JSON.stringify(unionExclude(union, theirs))}`;
+        continue;
+      }
     }
-    out[index] = `${prefix}${replacement}`;
+    // Their exclude word cannot be merged with certainty — a list this
+    // reader cannot parse, or the policy in inline-table form — so it is
+    // kept as the tool-environment filter they asked for, and the
+    // force-off word right after it keeps every value it names, and the
+    // gateway key, out of any snapshot.
+    forceOffAfter(index);
   }
   return out;
 }

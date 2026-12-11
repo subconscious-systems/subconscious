@@ -5,13 +5,37 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   codexExcludeNames,
+  codexSnapshotVersionOld,
   extraExcludeNames,
   guardCodexPassthroughArgs,
+  parseCodexVersion,
   parseShellEnvironmentExclude,
   snapshotExcludeUnion,
   unionExclude,
   userExcludeFragmentNames,
 } from '../bin/codex-env-policy.js';
+
+test('the Codex version gate matches the runbook semantics', () => {
+  // The Windows launcher probes `codex --version` and decides whether the
+  // exclude list reaches snapshots at all (openai/codex#48099, first in
+  // 0.158.0); the parse and the comparison mirror run.sh's subc_version_lt.
+  assert.equal(parseCodexVersion('codex-cli 0.175.0\n'), '0.175.0');
+  assert.equal(parseCodexVersion('codex-cli 0.158.0-rc.2'), '0.158.0-rc.2');
+  assert.equal(parseCodexVersion(''), '');
+  assert.equal(parseCodexVersion('not a version'), '');
+  for (const old of [
+    '',
+    '0.132.0',
+    '0.143.0',
+    '0.157.9',
+    '0.158.0-beta.1',
+    '0.158.0-rc.2',
+    'garbage',
+  ])
+    assert.equal(codexSnapshotVersionOld(old), true, old);
+  for (const recent of ['0.158.0', '0.158.1', '0.169.0', '1.0.0'])
+    assert.equal(codexSnapshotVersionOld(recent), false, recent);
+});
 
 test('a config.toml without the policy sets no exclude list', () => {
   assert.deepEqual(parseShellEnvironmentExclude(''), {
@@ -397,15 +421,22 @@ test('the passthrough guard merges a user exclude list into the union', () => {
   assert.deepEqual(guardCodexPassthroughArgs(['-c'], union), ['-c']);
 });
 
-test('the passthrough guard forces snapshots off when it cannot merge', () => {
+test('the passthrough guard keeps a list it cannot merge and turns snapshots off', () => {
   const union = OURS;
-  // A list the guard cannot parse as an array of strings.
+  // A list the guard cannot parse stays exactly as the user wrote it — it
+  // still filters the tool environment — and a force-off word right after
+  // it keeps every value it names out of any snapshot.
   assert.deepEqual(
     guardCodexPassthroughArgs(
       ['-c', 'shell_environment_policy.exclude=not-a-list'],
       union,
     ),
-    ['-c', 'features.shell_snapshot=false'],
+    [
+      '-c',
+      'shell_environment_policy.exclude=not-a-list',
+      '-c',
+      'features.shell_snapshot=false',
+    ],
   );
   // An array holding something that is not a string.
   assert.deepEqual(
@@ -413,16 +444,28 @@ test('the passthrough guard forces snapshots off when it cannot merge', () => {
       ['-c', 'shell_environment_policy.exclude=["A", 1]'],
       union,
     ),
-    ['-c', 'features.shell_snapshot=false'],
+    [
+      '-c',
+      'shell_environment_policy.exclude=["A", 1]',
+      '-c',
+      'features.shell_snapshot=false',
+    ],
   );
   // The policy in inline-table form: its exclude could hide names the
-  // reader cannot see, so snapshots go off rather than merging blind.
+  // reader cannot see, so it is kept untouched and snapshots go off
+  // instead of merging blind. The force-off word lands after their word,
+  // where Codex keeps the last value for the key.
   assert.deepEqual(
     guardCodexPassthroughArgs(
       ['--config', 'shell_environment_policy={ exclude = ["A"] }'],
       union,
     ),
-    ['--config', 'features.shell_snapshot=false'],
+    [
+      '--config',
+      'shell_environment_policy={ exclude = ["A"] }',
+      '-c',
+      'features.shell_snapshot=false',
+    ],
   );
   // A shell_snapshot override, true or false, cannot re-enable snapshots.
   assert.deepEqual(
@@ -441,6 +484,108 @@ test('the passthrough guard forces snapshots off when it cannot merge', () => {
       '-c',
       'features.shell_snapshot=false',
     ],
+  );
+});
+
+test('the passthrough guard merges TOML-style user exclude lists', () => {
+  const union = OURS;
+  // Codex parses -c values as TOML, which accepts forms JSON does not:
+  // single-quoted strings, a trailing comma, and loose whitespace. They
+  // are valid exclude lists, so their names union like any other.
+  const merged = (names) =>
+    `shell_environment_policy.exclude=${JSON.stringify([...union, ...names])}`;
+  assert.deepEqual(
+    guardCodexPassthroughArgs(
+      ['-c', "shell_environment_policy.exclude=['MINE']"],
+      union,
+    ),
+    ['-c', merged(['MINE'])],
+  );
+  assert.deepEqual(
+    guardCodexPassthroughArgs(
+      ['-c', 'shell_environment_policy.exclude=["MINE",]'],
+      union,
+    ),
+    ['-c', merged(['MINE'])],
+  );
+  assert.deepEqual(
+    guardCodexPassthroughArgs(
+      ['-c', 'shell_environment_policy.exclude=[ "A" , \'B\' ]'],
+      union,
+    ),
+    ['-c', merged(['A', 'B'])],
+  );
+});
+
+test('the passthrough guard guards a features table that enables snapshots', () => {
+  const union = OURS;
+  // A nested features table is valid Codex config: -c features.shell_snapshot=false
+  // followed by -c features={shell_snapshot=true} ends with snapshots on,
+  // because Codex keeps the last value for the key. The table stays as
+  // they wrote it — it may carry settings that have nothing to do with
+  // snapshots — and a force-off word right after it overrides that one
+  // key, whatever the union.
+  assert.deepEqual(
+    guardCodexPassthroughArgs(['-c', 'features={shell_snapshot=true}'], union),
+    [
+      '-c',
+      'features={shell_snapshot=true}',
+      '-c',
+      'features.shell_snapshot=false',
+    ],
+  );
+  assert.deepEqual(
+    guardCodexPassthroughArgs(['-c', 'features={shell_snapshot=true}'], null),
+    [
+      '-c',
+      'features={shell_snapshot=true}',
+      '-c',
+      'features.shell_snapshot=false',
+    ],
+  );
+  // A quoted key is the same key, and other settings in the table survive.
+  assert.deepEqual(
+    guardCodexPassthroughArgs(
+      ['-c', 'features={"shell_snapshot"=true, apps=true}'],
+      union,
+    ),
+    [
+      '-c',
+      'features={"shell_snapshot"=true, apps=true}',
+      '-c',
+      'features.shell_snapshot=false',
+    ],
+  );
+  // A table that leaves snapshots off, or never mentions them, is not
+  // touched at all.
+  assert.deepEqual(
+    guardCodexPassthroughArgs(
+      ['-c', 'features={apps=true, shell_snapshot=false}'],
+      union,
+    ),
+    ['-c', 'features={apps=true, shell_snapshot=false}'],
+  );
+  assert.deepEqual(
+    guardCodexPassthroughArgs(['-c', 'features={apps=true}'], union),
+    ['-c', 'features={apps=true}'],
+  );
+  // A value that is not the boolean false, and a table this reader cannot
+  // scan with certainty, fail closed instead.
+  assert.deepEqual(
+    guardCodexPassthroughArgs(
+      ['-c', 'features={shell_snapshot="true"}'],
+      union,
+    ),
+    [
+      '-c',
+      'features={shell_snapshot="true"}',
+      '-c',
+      'features.shell_snapshot=false',
+    ],
+  );
+  assert.deepEqual(
+    guardCodexPassthroughArgs(['-c', 'features={shell_snapshot='], union),
+    ['-c', 'features={shell_snapshot=', '-c', 'features.shell_snapshot=false'],
   );
 });
 

@@ -668,6 +668,66 @@ test('a user -c override cannot defeat the snapshot-off launch', async () => {
   assert.ok(args.includes('features.shell_snapshot=false'), args.join(' '));
 });
 
+test('a user -c list the reader cannot merge keeps their names and turns snapshots off', async () => {
+  // Codex parses -c values as TOML, so forms JSON cannot read are still
+  // valid user config. A list the reader can parse as TOML unions like any
+  // other; one it cannot — the policy in inline-table form — stays
+  // exactly as the user wrote it, so the values they hid stay hidden in
+  // the tool environment, and a force-off word right after it keeps
+  // every value it names, and the gateway key, out of any snapshot
+  // (openai/codex#30971).
+  const singleQuoted = await captureCliArgs(
+    {},
+    {
+      argv: ['--', '-c', "shell_environment_policy.exclude=['MINE']"],
+    },
+  );
+  assert.ok(
+    singleQuoted.includes(
+      'shell_environment_policy.exclude=["SUBCONSCIOUS_API_KEY","CODEX_API_KEY","API_KEY","SUBC_API_KEY","MINE"]',
+    ),
+    singleQuoted.join(' '),
+  );
+  const table = await captureCliArgs(
+    {},
+    {
+      argv: ['--', '-c', 'shell_environment_policy={exclude=["MINE"]}'],
+    },
+  );
+  assert.ok(
+    table.includes('shell_environment_policy={exclude=["MINE"]}'),
+    table.join(' '),
+  );
+  const off = table.indexOf('features.shell_snapshot=false');
+  assert.ok(off > -1, table.join(' '));
+  assert.ok(
+    off > table.indexOf('shell_environment_policy={exclude=["MINE"]}'),
+    `the force-off word must follow their word: ${table.join(' ')}`,
+  );
+});
+
+test('a user -c features table cannot re-enable snapshots', async () => {
+  // -c features={shell_snapshot=true} is valid Codex config and lands
+  // after every word subc writes, so without the guard it re-enables the
+  // snapshots the launch keeps the gateway key out of
+  // (openai/codex#30971). Their table stays as they wrote it — it may
+  // carry settings that have nothing to do with snapshots — and a
+  // force-off word right after it overrides that one key.
+  const args = await captureCliArgs(
+    {},
+    {
+      argv: ['--', '-c', 'features={shell_snapshot=true}'],
+    },
+  );
+  assert.ok(args.includes('features={shell_snapshot=true}'), args.join(' '));
+  const off = args.indexOf('features.shell_snapshot=false');
+  assert.ok(off > -1, args.join(' '));
+  assert.ok(
+    off > args.indexOf('features={shell_snapshot=true}'),
+    `the force-off word must follow their table: ${args.join(' ')}`,
+  );
+});
+
 test('Codex launch no longer pins a legacy Codex for subagents', async () => {
   // Subagents used to require npx codex@0.132.0; current Codex handles them.
   const args = await captureArgs();
