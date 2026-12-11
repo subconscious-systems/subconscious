@@ -157,22 +157,3 @@ export function windowImages(
   });
   return changed ? { ...payload, messages } : undefined;
 }
-
-/**
- * Wraps a fetch so every JSON request body goes through windowImages first.
- * Anything else, or a body that is not JSON, is sent unchanged: a problem here
- * must never break a coding session.
- */
-export function windowFetch(fetchFn) {
-  return async (input, init) => {
-    if (typeof init?.body !== 'string') return fetchFn(input, init);
-    let windowed;
-    try {
-      windowed = windowImages(JSON.parse(init.body));
-    } catch {
-      return fetchFn(input, init);
-    }
-    if (!windowed) return fetchFn(input, init);
-    return fetchFn(input, { ...init, body: JSON.stringify(windowed) });
-  };
-}
