@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
@@ -810,7 +811,24 @@ func normalizeBaseURL(raw string) (string, error) {
 	return strings.TrimRight(value, "/"), nil
 }
 
-var profileAssignmentPattern = regexp.MustCompile(`^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=`)
+// profileSpaceClass matches the whitespace JavaScript recognizes in trim()
+// and in the regex \s, which is what the profile loader (parseProfile in
+// bin/profiles.js) uses to read definitions. Go's \s only covers
+// [\t\n\f\r ], so without this a NBSP-prefixed definition would be
+// loader-visible but invisible to the writer.
+const profileSpaceClass = `[\s\v\p{Zs}\x{2028}\x{2029}\x{FEFF}]`
+
+var profileAssignmentPattern = regexp.MustCompile(`^(?:export` + profileSpaceClass + `+)?([A-Za-z_][A-Za-z0-9_]*)=`)
+
+// isProfileSpace mirrors JavaScript trim(), which the loader applies to
+// every line before matching an assignment.
+func isProfileSpace(r rune) bool {
+	switch r {
+	case '\t', '\n', '\v', '\f', '\r', '\u2028', '\u2029', '\ufeff':
+		return true
+	}
+	return unicode.Is(unicode.Zs, r)
+}
 
 func updateProfileValue(path, key, value string) error {
 	if path == "" {
@@ -827,7 +845,9 @@ func updateProfileValue(path, key, value string) error {
 	prefix := key + "="
 	found := false
 	for index, line := range lines {
-		assignment := profileAssignmentPattern.FindStringSubmatch(line)
+		// The loader trims each line before matching, so mirror that here:
+		// definitions with leading Unicode whitespace are still definitions.
+		assignment := profileAssignmentPattern.FindStringSubmatch(strings.TrimFunc(line, isProfileSpace))
 		if len(assignment) > 1 && assignment[1] == key {
 			lines[index] = prefix + value
 			found = true

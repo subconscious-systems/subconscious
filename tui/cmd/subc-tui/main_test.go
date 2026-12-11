@@ -157,7 +157,20 @@ func TestProfileSelectionRequestsFullStateReload(t *testing.T) {
 
 func TestUpdateProfileValueReplacesDuplicateDefinitions(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "profile.env")
-	text := "GATEWAY_URL=https://first.example\n# keep this\nexport\tGATEWAY_URL=https://last.example\r\nMODEL=subconscious/test\n"
+	text := strings.Join([]string{
+		"GATEWAY_URL=https://first.example",
+		"# keep this",
+		"export\tGATEWAY_URL=https://last.example\r",
+		// The loader (parseProfile in bin/profiles.js) trims each line with
+		// JavaScript trim() and its regex \s, both of which strip NBSP,
+		// vertical tab and other Unicode whitespace, so these are
+		// loader-visible definitions the writer must rewrite too.
+		"\u00a0GATEWAY_URL=https://nbsp.example",
+		"\vGATEWAY_URL=https://vtab.example",
+		"export\u2003GATEWAY_URL=https://export-space.example",
+		"MODEL=subconscious/test",
+		"",
+	}, "\n")
 	if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -169,8 +182,12 @@ func TestUpdateProfileValueReplacesDuplicateDefinitions(t *testing.T) {
 		t.Fatal(err)
 	}
 	result := string(data)
-	if strings.Contains(result, "first.example") || strings.Contains(result, "last.example") {
-		t.Fatalf("obsolete duplicate values remain: %q", result)
+	for _, stale := range []string{
+		"first.example", "last.example", "nbsp.example", "vtab.example", "export-space.example",
+	} {
+		if strings.Contains(result, stale) {
+			t.Fatalf("obsolete duplicate values remain: %q", result)
+		}
 	}
 	if !strings.Contains(result, "# keep this") || !strings.Contains(result, "MODEL=subconscious/test") {
 		t.Fatalf("unrelated content changed: %q", result)
