@@ -638,7 +638,7 @@ test('a removed saved default yields to the first live model but explicit overri
   );
 });
 
-test('a fresh configuration defaults to DeepSeek V4.1 Flash 1017', async () => {
+test('a fresh configuration defaults to DeepSeek V4.1 Flash 1214 Marathon', async () => {
   const { spawnSync } = await import('node:child_process');
   const cli = new URL('../bin/cli.js', import.meta.url);
   const freshDir = await fs.mkdtemp(
@@ -663,18 +663,24 @@ test('a fresh configuration defaults to DeepSeek V4.1 Flash 1017', async () => {
       path.join(freshDir, 'profiles', 'fresh-default.env'),
       'utf-8',
     );
-    assert.match(text, /^MODEL=subconscious\/deepseek-v4\.1-flash-1017$/m);
-    assert.equal(DEFAULTS.model, 'subconscious/deepseek-v4.1-flash-1017');
-    assert.doesNotMatch(DEFAULTS.model, /marathon/i);
+    assert.match(
+      text,
+      /^MODEL=subconscious\/deepseek-v4\.1-flash-1214-marathon$/m,
+    );
+    assert.equal(
+      DEFAULTS.model,
+      'subconscious/deepseek-v4.1-flash-1214-marathon',
+    );
   } finally {
     await fs.rm(freshDir, { recursive: true, force: true });
   }
 });
 
-test('the packaged list leads with the new default and keeps Marathon models selectable', () => {
+test('the packaged list leads with the new default and keeps every model selectable', () => {
   const packaged = profiles.SUPPORTED_MODELS;
-  assert.equal(packaged[0], 'subconscious/deepseek-v4.1-flash-1017');
+  assert.equal(packaged[0], 'subconscious/deepseek-v4.1-flash-1214-marathon');
   for (const model of [
+    'subconscious/deepseek-v4.1-flash-1017',
     'subconscious/glm-5.3-marathon',
     'subconscious/deepseek-v4-flash-marathon',
     'subconscious/deepseek-v4.1-flash-marathon',
