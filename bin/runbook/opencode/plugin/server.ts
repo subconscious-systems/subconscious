@@ -14,7 +14,13 @@
 //    OpenCode's images are trimmed.
 // 2. Compact the session when the request, as sent, is larger than the
 //    threshold in ../size-compaction.js. OpenCode's token-based compaction
-//    rarely fires on Subconscious, so request size is the signal.
+//    rarely fires on Subconscious, so request size is the signal. The size
+//    is the uncompressed size, because the gateway limit applies to the
+//    decompressed body.
+// 3. Compress the request body with zstd or gzip when it is larger than the
+//    threshold in ../request-compression.js. If the gateway refuses the
+//    compressed request with 400 or 415, the http.response hook sends it
+//    again uncompressed, so the turn still completes.
 //
 // What it deliberately does not do yet: report compactions to the gateway.
 // The v1 plugin that did is no longer loadable, and the v2 event surface for
@@ -23,6 +29,7 @@
 
 import { Plugin } from '@opencode/plugin';
 import { windowImages } from '../../image-window/window.js';
+import { createRequestCompression } from '../request-compression.js';
 import { shouldCompact } from '../size-compaction.js';
 
 // Sessions with a compaction requested and not yet finished, so one large
@@ -32,6 +39,14 @@ const compacting = new Set<string>();
 export default Plugin.define({
   id: 'subconscious',
   async setup(ctx) {
+    // Fail open: a broken compressor must never break a coding session.
+    let compression: ReturnType<typeof createRequestCompression> | undefined;
+    try {
+      compression = createRequestCompression();
+    } catch {
+      compression = undefined;
+    }
+
     await ctx.session.hook('http.request', async (event) => {
       let payload: { model?: string } | undefined;
       let sent: string;
@@ -56,16 +71,45 @@ export default Plugin.define({
           bytes: Buffer.byteLength(sent),
           compacting,
         };
-        if (!shouldCompact(request)) return;
-        const sessionID = event.sessionID;
-        compacting.add(sessionID);
-        // Not awaited: this request is still in flight. OpenCode runs the
-        // compaction after the current step.
-        Promise.resolve(ctx.session.compact({ sessionID }))
-          .catch(() => {})
-          .finally(() => compacting.delete(sessionID));
+        if (shouldCompact(request)) {
+          const sessionID = event.sessionID;
+          compacting.add(sessionID);
+          // Not awaited: this request is still in flight. OpenCode runs the
+          // compaction after the current step.
+          Promise.resolve(ctx.session.compact({ sessionID }))
+            .catch(() => {})
+            .finally(() => compacting.delete(sessionID));
+        }
       } catch {
         // Leave the session to OpenCode's own recovery from a 413.
+      }
+      // A failed compression sends the request uncompressed.
+      try {
+        const compressed = await compression?.compressRequest({
+          providerID: event.model?.providerID,
+          request: event.request,
+          body: sent,
+        });
+        if (compressed) event.request = compressed;
+      } catch {
+        // Send the uncompressed request.
+      }
+    });
+
+    await ctx.session.hook('http.response', async (event) => {
+      // A failed resend keeps the gateway's response.
+      try {
+        const resent = await compression?.resendIdentity({
+          providerID: event.model?.providerID,
+          request: event.request,
+          response: event.response,
+        });
+        if (!resent) return;
+        const refused = event.response;
+        event.response = resent;
+        refused.body?.cancel().catch(() => {});
+      } catch {
+        // Keep the gateway's response.
       }
     });
   },
