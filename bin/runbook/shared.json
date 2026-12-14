@@ -8,8 +8,9 @@
     "deepseek-harness"
   ],
   "defaults": {
-    "model": "subconscious/deepseek-v4.1-flash-1017",
+    "model": "subconscious/deepseek-v4.1-flash-1214-marathon",
     "models": [
+      "subconscious/deepseek-v4.1-flash-1214-marathon",
       "subconscious/deepseek-v4.1-flash-1017",
       "subconscious/glm-5.3-marathon",
       "subconscious/glm-5.2",
