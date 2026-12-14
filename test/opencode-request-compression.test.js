@@ -116,7 +116,18 @@ test('never compresses requests to other providers', async () => {
 
 test('the flag turns compression off, pins an encoding, or keeps the default', () => {
   const both = ['zstd', 'gzip'];
-  for (const off of ['0', 'off', 'OFF', 'false', 'no', ' off ']) {
+  for (const off of [
+    '0',
+    'off',
+    'OFF',
+    'false',
+    'no',
+    ' off ',
+    'none',
+    'identity',
+    'disable',
+    'disabled',
+  ]) {
     assert.equal(chooseEncoding(off, both), null);
   }
   for (const on of [undefined, '', '1', 'on', 'true', 'auto', 'brotli']) {
@@ -174,7 +185,7 @@ test('SUBCONSCIOUS_COMPRESS_REQUESTS reaches the default state', () => {
   assert.equal(encodingWith('gzip'), 'gzip');
 });
 
-test('zstd frames stay inside the 8 MiB window RFC 8878 allows for HTTP', {
+test('zstd frames stay inside the 8 MiB window RFC 9659 allows for HTTP', {
   skip: !HAS_ZSTD,
 }, async () => {
   // A large, varied body: a single-segment frame would set the window to
@@ -278,6 +289,68 @@ test('other responses and requests are never resent', async () => {
     null,
   );
   assert.equal(calls.length, 0);
+  assert.equal(compression.encoding, BEST);
+});
+
+test('after the gateway accepts a compressed request, only a 415 is resent', async () => {
+  const { calls, send } = recorder(200);
+  const compression = createRequestCompression({
+    threshold: LIMIT,
+    fetch: send,
+  });
+  const text = body(5000);
+  assert.equal(
+    await compression.resendIdentity({
+      providerID: 'subconscious',
+      request: await compressed(compression, text),
+      response: new Response('{}', { status: 200 }),
+    }),
+    null,
+  );
+  // A 400 now comes from the request itself, such as a context-length
+  // error, so OpenCode gets it without a second upload.
+  assert.equal(
+    await compression.resendIdentity({
+      providerID: 'subconscious',
+      request: await compressed(compression, text),
+      response: new Response('{"error":{}}', { status: 400 }),
+    }),
+    null,
+  );
+  assert.equal(calls.length, 0);
+  // A 415 still means the gateway does not read this encoding.
+  const resent = await compression.resendIdentity({
+    providerID: 'subconscious',
+    request: await compressed(compression, text),
+    response: new Response('{"error":{}}', { status: 415 }),
+  });
+  assert.equal(resent.status, 200);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].encoding, null);
+});
+
+test('a resend with no response in time rejects and leaves compression on', async () => {
+  let aborted = false;
+  const compression = createRequestCompression({
+    threshold: LIMIT,
+    resendTimeoutMs: 20,
+    fetch: (req) =>
+      new Promise((_, reject) => {
+        req.signal.addEventListener('abort', () => {
+          aborted = true;
+          reject(req.signal.reason);
+        });
+      }),
+  });
+  await assert.rejects(
+    compression.resendIdentity({
+      providerID: 'subconscious',
+      request: await compressed(compression, body(5000)),
+      response: new Response('{}', { status: 400 }),
+    }),
+    /no response in 20 ms/,
+  );
+  assert.equal(aborted, true);
   assert.equal(compression.encoding, BEST);
 });
 

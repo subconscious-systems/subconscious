@@ -361,14 +361,14 @@ Subconscious compresses context on the server, so the token counts OpenCode sees
 
 The OpenCode plugin compresses each request body larger than 16 KiB before upload, and sets `Content-Encoding` to match. It uses zstd when OpenCode's runtime has it, and gzip otherwise. Code-heavy conversations shrink to about a quarter of their size. Smaller requests, such as session titles, are sent uncompressed. Size-based compaction still uses the uncompressed size, because the gateway's 48 MiB limit applies to the decompressed body.
 
-A gateway that cannot read the compressed body answers 400 or 415. The plugin then sends the same request again uncompressed, so the turn still completes. If that uncompressed request succeeds, every later request in that OpenCode process is sent uncompressed.
+A gateway that cannot read the compressed body answers 400 or 415. The plugin then sends the same request again uncompressed, so the turn still completes. If that uncompressed request succeeds, every later request in that OpenCode process is sent uncompressed. Once the gateway has accepted a compressed request, the plugin resends only on 415: a later 400 is about the request itself, such as a context-length error, and OpenCode gets it without a second upload.
 
 `SUBCONSCIOUS_COMPRESS_REQUESTS` in the environment of `subc opencode` controls compression:
 
 | Value | Effect |
 | --- | --- |
 | Unset, or any value not listed below | zstd, or gzip when zstd is not available (default) |
-| `0`, `off`, `false`, or `no` | Send every request uncompressed |
+| `0`, `off`, `false`, `no`, `none`, `identity`, `disable`, or `disabled` | Send every request uncompressed |
 | `gzip` | gzip only |
 | `zstd` | zstd, or gzip when zstd is not available |
 

@@ -12,7 +12,7 @@
 // (Bun 1.4.4), default zstd matches default gzip on size and takes a third
 // of the time: a 40 MiB code-heavy body becomes 10.8 MB in 122 ms with
 // zstd and 11.0 MB in 371 ms with gzip. Default zstd frames use a window of
-// at most 2 MiB, under the 8 MiB that RFC 8878 allows for HTTP.
+// at most 2 MiB, under the 8 MiB that RFC 9659 allows for HTTP.
 //
 // Rollout: a gateway without Content-Encoding support reads the compressed
 // bytes as JSON and answers 400, and a gateway that does not accept the
@@ -20,6 +20,11 @@
 // the turn still completes. When that uncompressed resend succeeds, the
 // plugin stops compressing for the rest of the process. A request that also
 // fails uncompressed was a genuine error and leaves compression on.
+//
+// Once the gateway has answered one compressed request with 2xx, it reads
+// compressed bodies, so a later 400 is about the request itself, such as a
+// context-length error. The plugin then resends only on 415, and OpenCode
+// gets the 400 without a second upload of the whole body.
 
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
@@ -36,7 +41,23 @@ export const COMPRESS_OVER_BYTES = 16 * 1024;
 export const PROVIDER_ID = 'subconscious';
 /** Responses to a compressed request that start the uncompressed resend. */
 export const RESEND_STATUSES = new Set([400, 415]);
-const OFF = new Set(['0', 'off', 'false', 'no']);
+/**
+ * How long the uncompressed resend waits for the gateway's response
+ * headers. A streamed answer's body is not limited. OpenCode gives the
+ * request no abort signal, so without this a stalled gateway would hang the
+ * turn until the user cancels it.
+ */
+export const RESEND_TIMEOUT_MS = 5 * 60 * 1000;
+const OFF = new Set([
+  '0',
+  'off',
+  'false',
+  'no',
+  'none',
+  'identity',
+  'disable',
+  'disabled',
+]);
 const COMPRESS = new Map([['gzip', promisify(zlib.gzip)]]);
 const DECOMPRESS = new Map([['gzip', promisify(zlib.gunzip)]]);
 if (availableEncodings().includes('zstd')) {
@@ -93,14 +114,18 @@ export async function decompress(bytes, encoding) {
  * @param {string[]} [options.available] Encodings the runtime can produce.
  * @param {number} [options.threshold] Compress bodies larger than this.
  * @param {typeof fetch} [options.fetch] Sends the uncompressed resend.
+ * @param {number} [options.resendTimeoutMs] Header wait for the resend.
  */
 export function createRequestCompression({
   flag = process.env.SUBCONSCIOUS_COMPRESS_REQUESTS,
   available = availableEncodings(),
   threshold = COMPRESS_OVER_BYTES,
   fetch: send = globalThis.fetch,
+  resendTimeoutMs = RESEND_TIMEOUT_MS,
 } = {}) {
   let encoding = chooseEncoding(flag, available);
+  // True once the gateway has answered a compressed request with 2xx.
+  let accepted = false;
   return {
     /** The encoding new requests get, or null when compression is off. */
     get encoding() {
@@ -130,10 +155,12 @@ export function createRequestCompression({
 
     /**
      * For a compressed request the gateway refused with 400 or 415: send it
-     * again uncompressed and return that response. Returns null for every
-     * other request and response. A successful resend turns compression
-     * off for the rest of the process. Rejects when the resend cannot be
-     * sent; the caller then keeps the original response.
+     * again uncompressed and return that response. After the gateway has
+     * accepted a compressed request, only a 415 is resent. Returns null for
+     * every other request and response. A successful resend turns
+     * compression off for the rest of the process. Rejects when the resend
+     * cannot be sent or gets no response headers in time; the caller then
+     * keeps the original response.
      *
      * @param {object} input
      * @param {string | undefined} input.providerID The request's provider.
@@ -142,9 +169,14 @@ export function createRequestCompression({
      */
     async resendIdentity({ providerID, request, response }) {
       if (providerID !== PROVIDER_ID) return null;
-      if (!RESEND_STATUSES.has(response.status)) return null;
       const used = request.headers.get('content-encoding');
       if (!used || !DECOMPRESS.has(used)) return null;
+      if (response.ok) {
+        accepted = true;
+        return null;
+      }
+      if (!RESEND_STATUSES.has(response.status)) return null;
+      if (accepted && response.status !== 415) return null;
       const body = await decompress(
         Buffer.from(await request.clone().arrayBuffer()),
         used,
@@ -152,7 +184,24 @@ export function createRequestCompression({
       const headers = new Headers(request.headers);
       headers.delete('content-encoding');
       headers.delete('content-length');
-      const resent = await send(new Request(request, { body, headers }));
+      const timeout = new AbortController();
+      const timer = setTimeout(
+        () =>
+          timeout.abort(
+            new Error(
+              `the uncompressed resend got no response in ${resendTimeoutMs} ms`,
+            ),
+          ),
+        resendTimeoutMs,
+      );
+      const signal = AbortSignal.any([request.signal, timeout.signal]);
+      let resent;
+      try {
+        resent = await send(new Request(request, { body, headers, signal }));
+      } finally {
+        // The headers arrived: a streamed body may take as long as it needs.
+        clearTimeout(timer);
+      }
       if (resent.ok) encoding = null;
       return resent;
     },
