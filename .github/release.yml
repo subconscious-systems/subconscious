@@ -1,0 +1,7 @@
+# Generated release notes: one catch-all "What's Changed" section (the default
+# when no categories are configured). The `release` label excludes the rolling
+# release PR itself from the notes of the release it belongs to.
+changelog:
+  exclude:
+    labels:
+      - release
