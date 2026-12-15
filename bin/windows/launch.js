@@ -10,9 +10,18 @@ import {
   takeFlags,
 } from '../agent-launch.js';
 import { claudePickerSettings } from '../claude-picker.js';
+import {
+  codexExcludeNames,
+  codexSnapshotVersionOld,
+  guardCodexPassthroughArgs,
+  parseCodexVersion,
+  SNAPSHOT_EXCLUDE_OURS,
+  unionExclude,
+} from '../codex-env-policy.js';
 import { modelIds, positiveInteger } from '../launch-values.js';
 import { modelSupportsVision } from '../model-capabilities.js';
 import { defaults, origin, value, writeJson } from './common.js';
+import { readWindowsVersion } from './process.js';
 
 const PLANNED = new Set(['claude-code', 'pi', 'opencode']);
 
@@ -117,7 +126,7 @@ function splitSubagents(argv) {
   };
 }
 
-function codexConfig(env, file) {
+function codexConfig(env, file, user, snapshotsOld) {
   const config = {
     model: env.MODEL,
     model_provider: 'subconscious',
@@ -132,6 +141,25 @@ function codexConfig(env, file) {
       env.CODEX_STREAM_IDLE_TIMEOUT_MS,
     ),
   };
+  // Keeps the gateway key out of Codex shell snapshots, which a killed
+  // session leaves behind (openai/codex#30971); matches the runbook's
+  // exclude list. A -c list replaces every exclude list the user
+  // configured — the user-level config.toml, its profile config
+  // files (<name>.config.toml), and the project-scoped layers a trusted
+  // project adds (Codex keeps exactly one) — so all of their names are
+  // unioned in, and a policy that cannot be read with certainty is left
+  // alone with snapshots off. Codex applies the exclude list to snapshots
+  // only since 0.158.0 (openai/codex#48099) — on Windows too, where older
+  // versions write PowerShell snapshots — so on anything older the
+  // snapshot feature is turned off entirely, like the runbook's version
+  // gate.
+  if (user.status === 'unparsable' || snapshotsOld)
+    config['features.shell_snapshot'] = false;
+  if (user.status !== 'unparsable')
+    config['shell_environment_policy.exclude'] = unionExclude(
+      SNAPSHOT_EXCLUDE_OURS,
+      user.names,
+    );
   if (env.CODEX_EXTERNAL_TOOLS !== 'true') {
     Object.assign(config, {
       'features.apps': false,
@@ -142,7 +170,7 @@ function codexConfig(env, file) {
   return config;
 }
 
-async function codexLaunch(agent, argv, env, tempRoot) {
+async function codexLaunch(agent, argv, env, tempRoot, { codexVersion } = {}) {
   const { subagents, words } = splitSubagents(argv);
   // Windows Codex sets no subagent effort, and uses the subagent cap only
   // with --subagents; otherwise those flags still reach Codex unchanged.
@@ -153,6 +181,27 @@ async function codexLaunch(agent, argv, env, tempRoot) {
     ],
   });
   const resolved = resolveAgentEnv(agent, resolveInputs(agent, env, values));
+  // The user's own policy layers, read once: the exclude override below is
+  // built from them. The home layer reads the launch env's HOME, the same
+  // variable the runbook path uses, so both launch paths agree.
+  const user = codexExcludeNames(resolved, resolved.HOME);
+  // A user -c override of the snapshot policy in the passthrough args
+  // lands after subc's own -c words, where Codex keeps the last value for
+  // a key, so it would silently replace the exclude list keeping the
+  // gateway key out of shell snapshots (openai/codex#30971), or re-enable
+  // the snapshots the launch turned off. Their exclude names are one more
+  // layer to union, merged into the still-last word; anything unmergeable
+  // is kept as they wrote it with snapshots forced off after it.
+  const guardedRest = guardCodexPassthroughArgs(
+    rest,
+    user.status === 'unparsable'
+      ? null
+      : unionExclude(SNAPSHOT_EXCLUDE_OURS, user.names),
+  );
+  // Internal snapshot-policy plumbing from the shared launch env never
+  // reaches Codex; this launch builds its own exclude override above.
+  delete resolved.SUBC_CODEX_USER_EXCLUDES;
+  delete resolved.SUBC_CODEX_SNAPSHOT_OFF;
   const context = positiveInteger(
     resolved.CODEX_CONTEXT_WINDOW,
     'context-window',
@@ -172,12 +221,26 @@ async function codexLaunch(agent, argv, env, tempRoot) {
     resolved.MAX_CONCURRENT_SUBAGENTS,
     'MAX_CONCURRENT_SUBAGENTS',
   );
+  // Codex applies shell_environment_policy.exclude to snapshots only
+  // since 0.158.0 (openai/codex#48099): on anything older the snapshot
+  // would still capture the gateway key, so the feature is turned off
+  // there instead — the same gate the runbook applies, failing closed on
+  // a version the probe cannot read. --subagents runs a pinned 0.132.0
+  // Codex through npx, older than the gate whatever is installed, so it
+  // never probes at all.
+  const snapshotsOld =
+    subagents ||
+    codexSnapshotVersionOld(
+      parseCodexVersion(
+        codexVersion ? codexVersion() : readWindowsVersion('codex', env),
+      ),
+    );
   const dir = await fs.mkdtemp(path.join(tempRoot, 'subc-codex-'));
   const cleanup = () => fs.rm(dir, { recursive: true, force: true });
   try {
     const file = path.join(dir, 'models.json');
     await writeJson(file, catalog);
-    const config = codexConfig(resolved, file);
+    const config = codexConfig(resolved, file, user, snapshotsOld);
     if (subagents)
       Object.assign(config, {
         'features.multi_agent': true,
@@ -194,7 +257,7 @@ async function codexLaunch(agent, argv, env, tempRoot) {
       args: [
         ...(subagents ? ['-y', '@openai/codex@0.132.0'] : []),
         ...args,
-        ...rest,
+        ...guardedRest,
       ],
       env: resolved,
       cleanup,
@@ -256,12 +319,13 @@ export async function windowsLaunch(
   id,
   argv,
   env,
-  { tempRoot = os.tmpdir() } = {},
+  { tempRoot = os.tmpdir(), codexVersion } = {},
 ) {
   const agent = agentById(id);
   const launchEnv = windowsEnv(id, env);
   if (PLANNED.has(id)) return plannedLaunch(agent, argv, launchEnv);
-  if (id === 'codex') return codexLaunch(agent, argv, launchEnv, tempRoot);
+  if (id === 'codex')
+    return codexLaunch(agent, argv, launchEnv, tempRoot, { codexVersion });
   if (id === 'deepseek-harness')
     return dshLaunch(agent, argv, launchEnv, tempRoot);
   throw new Error(`No native Windows launcher is available for ${id}`);

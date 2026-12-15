@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { nativeTargetName } from '../bin/tui.js';
 import { detectInstallTarget } from '../bin/update-check.js';
@@ -31,7 +31,15 @@ const env = {
   API_KEY: 'sk-test',
   MODEL: 'subconscious/glm-5.2',
   SUBCONSCIOUS_MODELS: 'subconscious/glm-5.2\ncustom/model',
+  // The codex launch reads the user's own config.toml under the codex home
+  // and the home layer; isolated ones keep the tests off the real ~/.codex.
+  CODEX_HOME: await fs.mkdtemp(path.join(os.tmpdir(), 'subc-win-codex-')),
+  HOME: await fs.mkdtemp(path.join(os.tmpdir(), 'subc-win-home-')),
 };
+after(async () => {
+  await fs.rm(env.CODEX_HOME, { recursive: true, force: true });
+  await fs.rm(env.HOME, { recursive: true, force: true });
+});
 const hook = fileURLToPath(new URL('../bin/windows/hook.cjs', import.meta.url));
 const cli = fileURLToPath(new URL('../bin/cli.js', import.meta.url));
 const quiet = () => {};
@@ -390,6 +398,196 @@ test('Codex uses a temporary catalog, native argv and opt-in external tools/suba
   assert.deepEqual(await fs.readdir(root), []);
 });
 
+test('Codex on Windows keeps the gateway key out of shell snapshots', async (t) => {
+  // Parity with the runbook launch (openai/codex#30971): the exclude list
+  // names every variable subc itself gives the gateway key, and only
+  // SUBCONSCIOUS_API_KEY reaches the process.
+  const root = await temporary(t);
+  const spec = await windowsLaunch(
+    'codex',
+    [],
+    { ...env, CODEX_API_KEY: 'sk-test', SUBC_API_KEY: 'sk-test' },
+    { tempRoot: root },
+  );
+  t.after(spec.cleanup);
+  assert.ok(
+    spec.args.includes(
+      'shell_environment_policy.exclude=["SUBCONSCIOUS_API_KEY","CODEX_API_KEY","API_KEY","SUBC_API_KEY"]',
+    ),
+    spec.args.join(' '),
+  );
+  assert.equal(spec.env.SUBCONSCIOUS_API_KEY, 'sk-test');
+  for (const name of ['API_KEY', 'CODEX_API_KEY', 'SUBC_API_KEY']) {
+    assert.equal(spec.env[name], undefined, name);
+  }
+});
+
+test("Codex on Windows unions the user's own exclude list", async (t) => {
+  // Parity with the runbook launch (openai/codex#30971): a -c exclude list
+  // replaces the user's own config.toml list — Codex keeps one — so their
+  // names are unioned in, and a policy that cannot be read with certainty
+  // is left alone with snapshots off instead.
+  const root = await temporary(t);
+  const home = path.join(root, 'codex-home');
+  await fs.mkdir(home, { recursive: true });
+  await fs.writeFile(
+    path.join(home, 'config.toml'),
+    '[shell_environment_policy]\nexclude = ["MY_CUSTOM_VALUE"]\n',
+  );
+  const union = await windowsLaunch(
+    'codex',
+    [],
+    { ...env, CODEX_HOME: home },
+    { tempRoot: root },
+  );
+  t.after(union.cleanup);
+  assert.ok(
+    union.args.includes(
+      'shell_environment_policy.exclude=["SUBCONSCIOUS_API_KEY","CODEX_API_KEY","API_KEY","SUBC_API_KEY","MY_CUSTOM_VALUE"]',
+    ),
+    union.args.join(' '),
+  );
+  // A profile config file is a layer too: Codex loads
+  // $CODEX_HOME/<name>.config.toml for the selected profile and honors its
+  // [shell_environment_policy], and subc cannot know which profile (if
+  // any) the launch selects, so every profile file's names ride along.
+  await fs.writeFile(
+    path.join(home, 'work.config.toml'),
+    '[shell_environment_policy]\nexclude = ["PROFILE_SECRET"]\n',
+  );
+  const profiled = await windowsLaunch(
+    'codex',
+    [],
+    { ...env, CODEX_HOME: home },
+    { tempRoot: root },
+  );
+  t.after(profiled.cleanup);
+  assert.ok(
+    profiled.args.includes(
+      'shell_environment_policy.exclude=["SUBCONSCIOUS_API_KEY","CODEX_API_KEY","API_KEY","SUBC_API_KEY","MY_CUSTOM_VALUE","PROFILE_SECRET"]',
+    ),
+    profiled.args.join(' '),
+  );
+  await fs.writeFile(
+    path.join(home, 'config.toml'),
+    '[shell_environment_policy]\nexclude = ["A"\n',
+  );
+  const off = await windowsLaunch(
+    'codex',
+    [],
+    { ...env, CODEX_HOME: home },
+    { tempRoot: root },
+  );
+  t.after(off.cleanup);
+  assert.ok(
+    !off.args.some((arg) =>
+      arg.startsWith('shell_environment_policy.exclude='),
+    ),
+    off.args.join(' '),
+  );
+  assert.ok(
+    off.args.includes('features.shell_snapshot=false'),
+    off.args.join(' '),
+  );
+  // The runbook-style plumbing never reaches the process.
+  assert.equal(off.env.SUBC_CODEX_USER_EXCLUDES, undefined);
+  assert.equal(off.env.SUBC_CODEX_SNAPSHOT_OFF, undefined);
+});
+
+test('Codex on Windows guards user -c snapshot overrides', async (t) => {
+  // Parity with the runbook launch (openai/codex#30971): a user -c
+  // shell_environment_policy.exclude or -c features.shell_snapshot in the
+  // passthrough args lands after subc's own -c words, where Codex keeps
+  // the last value for a key. Their exclude names merge into subc's union
+  // in the same still-last word; a shell_snapshot override is pinned to
+  // false, so it cannot re-enable what the launch turned off.
+  const root = await temporary(t);
+  const spec = await windowsLaunch(
+    'codex',
+    [
+      '--',
+      '-c',
+      'shell_environment_policy.exclude=["MINE"]',
+      '-c',
+      'features.shell_snapshot=true',
+    ],
+    env,
+    { tempRoot: root },
+  );
+  t.after(spec.cleanup);
+  const excludeWords = spec.args.filter((arg) =>
+    arg.startsWith('shell_environment_policy.exclude='),
+  );
+  assert.equal(excludeWords.length, 2, spec.args.join(' '));
+  assert.equal(
+    excludeWords[1],
+    'shell_environment_policy.exclude=["SUBCONSCIOUS_API_KEY","CODEX_API_KEY","API_KEY","SUBC_API_KEY","MINE"]',
+    spec.args.join(' '),
+  );
+  assert.ok(
+    !spec.args.includes('features.shell_snapshot=true'),
+    spec.args.join(' '),
+  );
+  assert.ok(
+    spec.args.includes('features.shell_snapshot=false'),
+    spec.args.join(' '),
+  );
+});
+
+test('Codex on Windows turns shell snapshots off for old Codex', async (t) => {
+  // Codex applies shell_environment_policy.exclude to snapshots only
+  // since 0.158.0 (openai/codex#48099), and the Windows binary of older
+  // versions writes PowerShell snapshots all the same, so the exclude
+  // list alone would leave the gateway key on disk
+  // (openai/codex#30971). The launcher probes the installed version the
+  // way the runbook does and turns the feature off on anything older —
+  // a pre-release of 0.158.0 included — and on a version it cannot read,
+  // while the exclude list still filters the tool environment.
+  const root = await temporary(t);
+  const launch = (version) =>
+    windowsLaunch('codex', [], env, {
+      tempRoot: root,
+      codexVersion: () => version,
+    });
+  for (const version of ['0.143.0', '0.157.9', '0.158.0-rc.2', '']) {
+    const old = await launch(version);
+    t.after(old.cleanup);
+    assert.ok(
+      old.args.includes('features.shell_snapshot=false'),
+      `${version} must turn snapshots off: ${old.args.join(' ')}`,
+    );
+    assert.ok(
+      old.args.some((arg) =>
+        arg.startsWith('shell_environment_policy.exclude='),
+      ),
+      `${version} keeps the exclude list for the tool environment: ${old.args.join(' ')}`,
+    );
+  }
+  for (const version of ['0.158.0', '0.169.0']) {
+    const recent = await launch(version);
+    t.after(recent.cleanup);
+    assert.ok(
+      !recent.args.includes('features.shell_snapshot=false'),
+      `${version} honors the exclude list and needs no flag: ${recent.args.join(' ')}`,
+    );
+  }
+  // --subagents runs a pinned 0.132.0 Codex through npx, older than the
+  // gate whatever is installed, so snapshots go off without a probe.
+  const pinned = await windowsLaunch('codex', ['--subagents'], env, {
+    tempRoot: root,
+    codexVersion: () => '0.169.0',
+  });
+  t.after(pinned.cleanup);
+  assert.ok(
+    pinned.args.includes('@openai/codex@0.132.0'),
+    pinned.args.join(' '),
+  );
+  assert.ok(
+    pinned.args.includes('features.shell_snapshot=false'),
+    pinned.args.join(' '),
+  );
+});
+
 test('invalid Codex flags cannot leave temp files', async (t) => {
   const root = await temporary(t);
   await assert.rejects(
@@ -625,7 +823,15 @@ test('malformed hook configuration is rejected without overwriting any file', as
   await writeJson(file, { hooks: { PreCompact: 'invalid' } });
   const before = await fs.readFile(file, 'utf8');
   await assert.rejects(
-    windowsSetup('codex', 'install', [], env, { home, log: quiet }),
+    windowsSetup(
+      'codex',
+      'install',
+      [],
+      // The hooks live in the temporary home's .codex, so point the codex
+      // home there, not at the fixture's isolated launch home.
+      { ...env, CODEX_HOME: path.join(home, '.codex') },
+      { home, log: quiet },
+    ),
     /must be an array/,
   );
   assert.equal(await fs.readFile(file, 'utf8'), before);
@@ -733,7 +939,15 @@ for (const action of ['install', 'uninstall'])
     await writeJson(path.join(dir, 'subconscious-windows.json'), {});
     await fs.mkdir(path.join(dir, 'hooks'), { recursive: true });
     await fs.writeFile(path.join(dir, 'hooks', 'subconscious-hook.cjs'), '');
-    await windowsSetup('codex', action, [], env, { home, log: quiet });
+    await windowsSetup(
+      'codex',
+      action,
+      [],
+      // The hooks live in the temporary home's .codex, so point the codex
+      // home there, not at the fixture's isolated launch home.
+      { ...env, CODEX_HOME: dir },
+      { home, log: quiet },
+    );
     assert.deepEqual(
       JSON.parse(await fs.readFile(path.join(dir, 'hooks.json'), 'utf8')),
       { hooks: user },

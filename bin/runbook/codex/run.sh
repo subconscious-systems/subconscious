@@ -13,6 +13,111 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/../lib.sh"
 
+# Codex snapshots every exported variable of its environment into
+# ~/.codex/shell_snapshots/*.sh, mode 644, and a killed session leaves the
+# file behind (openai/codex#30971). subc already keeps the gateway key out of
+# that file by data: the launch passes shell_environment_policy.exclude, and
+# API_KEY, CODEX_API_KEY and SUBC_API_KEY never reach the process. A -c
+# exclude list replaces every list the user configured, so the launcher
+# unions their names — user-level config.toml, profile config files, and the
+# project-scoped layers — into the override it passes. Codex
+# applies that exclude list to snapshots only since 0.158.0
+# (openai/codex#48099); on older versions the snapshot would still capture
+# SUBCONSCIOUS_API_KEY, so the snapshot feature is turned off there instead:
+# no snapshot, nothing to leak. A pre-release such as 0.158.0-rc.2 sorts
+# before the release by semver and is cut from before the fix, so it counts
+# as old too. A version that cannot be read at all is treated like an old
+# one, so a wrapper hiding `codex --version` cannot silently re-enable
+# snapshots.
+
+# True when version $1 sorts strictly before $2 by semver, both x.y.z with an
+# optional -prerelease suffix. A pre-release sorts before its own release;
+# the gate never compares two pre-releases, so their mutual order is not
+# needed here.
+subc_version_lt() {
+  local a="$1" b="$2" IFS='.'
+  local a_core="${a%%-*}" b_core="${b%%-*}"
+  set -- $a_core
+  local a1=$((10#$1)) a2=$((10#$2)) a3=$((10#$3))
+  set -- $b_core
+  local n=$((a1 * 1000000 + a2 * 1000 + a3))
+  local m=$((10#$1 * 1000000 + 10#$2 * 1000 + 10#$3))
+  if [ "$n" -eq "$m" ]; then
+    [ "$a_core" != "$a" ] && [ "$b_core" = "$b" ]
+    return
+  fi
+  [ "$n" -lt "$m" ]
+}
+
+# The installed Codex version, pre-release suffix included, or empty when it
+# cannot be read. The probe reads no stdin, so a headless caller's input is
+# left for the agent.
+subc_codex_version() {
+  codex --version </dev/null 2>/dev/null |
+    grep -oE '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?' | head -n 1 || true
+}
+
+# The launcher read the user's own shell_environment_policy.exclude from
+# config.toml and unioned it into the exclude override the argv carries,
+# because Codex keeps one list and a -c list would replace theirs.
+# SUBC_CODEX_SNAPSHOT_OFF is its signal that the policy exists but could
+# not be read with certainty: the override is dropped here so the launch
+# leaves their config alone, and snapshots are turned off below instead, so
+# neither a hidden value of theirs nor the gateway key can be written. Only
+# template words are touched; a passthrough argument never is.
+if [[ "${SUBC_CODEX_SNAPSHOT_OFF:-}" == "1" ]]; then
+  rewritten=()
+  index=0
+  dropped=0
+  for word in "$@"; do
+    if
+      [[ $index -lt ${SUBC_TEMPLATE_WORDS:-0} ]] &&
+      [[ "$word" == shell_environment_policy.exclude=* ]]
+    then
+      dropped=1
+      # The value's own -c flag goes with it: a dangling flag would make
+      # Codex read the next word as its value and reject the launch.
+      count=${#rewritten[@]}
+      if
+        [[ $count -gt 0 ]] &&
+        [[ "${rewritten[$((count - 1))]}" == -c ]]
+      then
+        unset "rewritten[$((count - 1))]"
+      fi
+    else
+      rewritten+=("$word")
+    fi
+    index=$((index + 1))
+  done
+  set -- ${rewritten[@]+"${rewritten[@]}"}
+  if [[ $dropped -eq 1 ]]; then
+    SUBC_TEMPLATE_WORDS=$(( ${SUBC_TEMPLATE_WORDS:-0} - 2 ))
+  fi
+fi
+
+version="$(subc_codex_version)"
+# Fail closed: a version that cannot be read turns snapshots off too. A
+# wrapper can hide or reformat `codex --version`, and trusting an unread
+# version would let a pre-0.158 Codex write the key into its snapshots.
+# The dropped override above means SUBC_CODEX_SNAPSHOT_OFF needs the same
+# guard on every Codex version.
+if
+  [ -z "$version" ] ||
+  subc_version_lt "$version" "0.158.0" ||
+  [ "${SUBC_CODEX_SNAPSHOT_OFF:-}" = "1" ]
+then
+  # Insert right after the binary word, where the template's own -c words
+  # go; both inserted words are template words too, so the rewrite window
+  # grows with them and the {tempFile} substitution still reaches the
+  # catalog flag.
+  set -- "${1:?codex argv is empty}" -c features.shell_snapshot=false "${@:2}"
+  SUBC_TEMPLATE_WORDS=$(( ${SUBC_TEMPLATE_WORDS:-0} + 2 ))
+fi
+
+# Internal snapshot-policy plumbing must not reach the Codex environment,
+# which its shell snapshots would persist.
+unset SUBC_CODEX_SNAPSHOT_OFF SUBC_CODEX_USER_EXCLUDES
+
 write_model_catalog() {
   local catalog_file="$1" model_id vision_fields index=0 multi_agent_json="null"
   if [[ -n "$CODEX_MULTI_AGENT_VERSION" ]]; then

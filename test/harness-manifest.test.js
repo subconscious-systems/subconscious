@@ -46,7 +46,10 @@ test('each harness is its agent file, with references resolved', () => {
   const unresolved = [...text.matchAll(/\$\{([A-Z_][A-Z0-9_]*)\}/g)].map(
     ([, name]) => name,
   );
-  assert.deepEqual([...new Set(unresolved)], ['SUBC_CLAUDE_SETTINGS']);
+  assert.deepEqual(
+    [...new Set(unresolved)],
+    ['SUBC_CLAUDE_SETTINGS', 'SUBC_CODEX_USER_EXCLUDES'],
+  );
   assert.doesNotMatch(text, /\{package\}/);
   assert.doesNotMatch(text, new RegExp(ROOT.replaceAll('\\', '\\\\')));
 });

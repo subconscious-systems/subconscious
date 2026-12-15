@@ -285,6 +285,7 @@ export async function t3Sandbox({
         SUBC_CONFIG_DIR: path.join(root, 'evil-config'),
         SUBC_MODEL_METADATA: '[]',
         CODEX_API_KEY: 'sk-codex-evil',
+        SUBC_API_KEY: 'sk-subc-evil',
         ...extra,
       };
     },

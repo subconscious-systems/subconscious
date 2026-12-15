@@ -12,7 +12,10 @@ import { launchPlan } from '../bin/agent-launch.js';
 
 const SUBC_FLAGS = new Set(['--model', '-p', '--profile', '--help', '-h']);
 // Set by the launcher itself rather than declared by an agent.
-const LAUNCHER_ENV = new Set(['SUBC_CLAUDE_SETTINGS']);
+const LAUNCHER_ENV = new Set([
+  'SUBC_CLAUDE_SETTINGS',
+  'SUBC_CODEX_USER_EXCLUDES',
+]);
 const REF = /\$\{([A-Z_][A-Z0-9_]*)\}/g;
 
 const env = {
