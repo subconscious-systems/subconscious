@@ -1,5 +1,13 @@
 # Changelog
 
+## [9.4.0](https://github.com/subconscious-systems/subconscious/compare/v9.3.0...v9.4.0) (2026-12-15)
+
+
+### Features
+
+* **cli:** default harnesses to deepseek-v4.1-flash-1214-marathon ([0e6e271](https://github.com/subconscious-systems/subconscious/commit/0e6e27133c19bd4d0b08094dce27a07e9ff88262))
+* **cli:** default harnesses to deepseek-v4.1-flash-1214-marathon ([f96168c](https://github.com/subconscious-systems/subconscious/commit/f96168cb249f66bb2b3f5e7e531f448dfa9330e6))
+
 ## [9.3.0](https://github.com/subconscious-systems/subconscious/compare/v9.2.0...v9.3.0) (2026-12-14)
 
 
