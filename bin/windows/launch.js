@@ -126,7 +126,7 @@ function splitSubagents(argv) {
   };
 }
 
-function codexConfig(env, file, user, snapshotsOld) {
+function codexConfig(env, file, exclusions, snapshotsOld) {
   const config = {
     model: env.MODEL,
     model_provider: 'subconscious',
@@ -141,25 +141,10 @@ function codexConfig(env, file, user, snapshotsOld) {
       env.CODEX_STREAM_IDLE_TIMEOUT_MS,
     ),
   };
-  // Keeps the gateway key out of Codex shell snapshots, which a killed
-  // session leaves behind (openai/codex#30971); matches the runbook's
-  // exclude list. A -c list replaces every exclude list the user
-  // configured — the user-level config.toml, its profile config
-  // files (<name>.config.toml), and the project-scoped layers a trusted
-  // project adds (Codex keeps exactly one) — so all of their names are
-  // unioned in, and a policy that cannot be read with certainty is left
-  // alone with snapshots off. Codex applies the exclude list to snapshots
-  // only since 0.158.0 (openai/codex#48099) — on Windows too, where older
-  // versions write PowerShell snapshots — so on anything older the
-  // snapshot feature is turned off entirely, like the runbook's version
-  // gate.
-  if (user.status === 'unparsable' || snapshotsOld)
+  if (exclusions === null || snapshotsOld)
     config['features.shell_snapshot'] = false;
-  if (user.status !== 'unparsable')
-    config['shell_environment_policy.exclude'] = unionExclude(
-      SNAPSHOT_EXCLUDE_OURS,
-      user.names,
-    );
+  if (exclusions !== null)
+    config['shell_environment_policy.exclude'] = exclusions;
   if (env.CODEX_EXTERNAL_TOOLS !== 'true') {
     Object.assign(config, {
       'features.apps': false,
@@ -181,23 +166,12 @@ async function codexLaunch(agent, argv, env, tempRoot, { codexVersion } = {}) {
     ],
   });
   const resolved = resolveAgentEnv(agent, resolveInputs(agent, env, values));
-  // The user's own policy layers, read once: the exclude override below is
-  // built from them. The home layer reads the launch env's HOME, the same
-  // variable the runbook path uses, so both launch paths agree.
   const user = codexExcludeNames(resolved, resolved.HOME);
-  // A user -c override of the snapshot policy in the passthrough args
-  // lands after subc's own -c words, where Codex keeps the last value for
-  // a key, so it would silently replace the exclude list keeping the
-  // gateway key out of shell snapshots (openai/codex#30971), or re-enable
-  // the snapshots the launch turned off. Their exclude names are one more
-  // layer to union, merged into the still-last word; anything unmergeable
-  // is kept as they wrote it with snapshots forced off after it.
-  const guardedRest = guardCodexPassthroughArgs(
-    rest,
+  const exclusions =
     user.status === 'unparsable'
       ? null
-      : unionExclude(SNAPSHOT_EXCLUDE_OURS, user.names),
-  );
+      : unionExclude(SNAPSHOT_EXCLUDE_OURS, user.names);
+  const guardedRest = guardCodexPassthroughArgs(rest, exclusions);
   // Internal snapshot-policy plumbing from the shared launch env never
   // reaches Codex; this launch builds its own exclude override above.
   delete resolved.SUBC_CODEX_USER_EXCLUDES;
@@ -221,13 +195,7 @@ async function codexLaunch(agent, argv, env, tempRoot, { codexVersion } = {}) {
     resolved.MAX_CONCURRENT_SUBAGENTS,
     'MAX_CONCURRENT_SUBAGENTS',
   );
-  // Codex applies shell_environment_policy.exclude to snapshots only
-  // since 0.158.0 (openai/codex#48099): on anything older the snapshot
-  // would still capture the gateway key, so the feature is turned off
-  // there instead — the same gate the runbook applies, failing closed on
-  // a version the probe cannot read. --subagents runs a pinned 0.132.0
-  // Codex through npx, older than the gate whatever is installed, so it
-  // never probes at all.
+  // Subagent launches use a pinned older Codex regardless of the installed version.
   const snapshotsOld =
     subagents ||
     codexSnapshotVersionOld(
@@ -240,7 +208,7 @@ async function codexLaunch(agent, argv, env, tempRoot, { codexVersion } = {}) {
   try {
     const file = path.join(dir, 'models.json');
     await writeJson(file, catalog);
-    const config = codexConfig(resolved, file, user, snapshotsOld);
+    const config = codexConfig(resolved, file, exclusions, snapshotsOld);
     if (subagents)
       Object.assign(config, {
         'features.multi_agent': true,

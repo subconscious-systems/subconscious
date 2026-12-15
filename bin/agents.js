@@ -370,14 +370,7 @@ export function runbookEnv(
       : {}),
     PATH: augmentPath(extraDirs, binDir),
   };
-  // The snapshot-policy plumbing is internal: stale values from the caller's
-  // environment never travel, and a codex launch gets fresh ones. A -c
-  // shell_environment_policy.exclude replaces every exclude list the user
-  // configured (Codex keeps exactly one: the user-level config.toml, its
-  // profile config files, and the project-scoped layers a trusted project
-  // adds), so the launch unions all of their names into its override, and
-  // flags a policy that cannot be read with certainty for the runbook,
-  // which then leaves their config alone and writes no snapshot.
+  // Recompute internal policy values even when the parent process inherited them.
   delete env.SUBC_CODEX_USER_EXCLUDES;
   delete env.SUBC_CODEX_SNAPSHOT_OFF;
   if (agent.id === CODEX) {
