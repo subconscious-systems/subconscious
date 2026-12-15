@@ -1,3 +1,6 @@
+/** The headless prompt that means "read the prompt from stdin". */
+export const STDIN_PROMPT = '-';
+
 const SUBC_PROFILE_FLAGS = new Set(['-p', '--profile']);
 const SUBC_INLINE_FLAGS = ['--model=', '--profile='];
 

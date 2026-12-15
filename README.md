@@ -226,7 +226,7 @@ The launcher's first line, `#!/usr/bin/env -S bash -p`, needs bash and an `env` 
 
 ## Headless runs
 
-`subc <agent> headless PROMPT [args...]` runs one task without a terminal UI and exits with the agent's status. It works for `claude`, `codex`, `opencode`, `pi`, and `dsh`, and uses the same setup as an interactive launch. It never prompts: there is no update check, a missing agent fails with its install command, stdin is not read, and stdout carries only the agent's own output. Remaining arguments go to the agent, for example `subc claude headless "fix the failing test" --output-format stream-json --verbose`. subc reads `-p`/`--profile` and `--model` itself; put agent options with those names after `--`.
+`subc <agent> headless PROMPT [args...]` runs one task without a terminal UI and exits with the agent's status. It works for `claude`, `codex`, `opencode`, `pi`, and `dsh`, and uses the same setup as an interactive launch. It never prompts: there is no update check, a missing agent fails with its install command, stdin is read only for the dash-prompt form described below, and stdout carries only the agent's own output. Remaining arguments go to the agent, for example `subc claude headless "fix the failing test" --output-format stream-json --verbose`. subc reads `-p`/`--profile` and `--model` itself; put agent options with those names after `--`.
 
 The agents keep their own permission defaults, so a run that should edit files usually needs the agent's permission flags in `[args...]`. For example, `codex exec` uses a read-only sandbox and requires a git repository unless given `--skip-git-repo-check`.
 
@@ -247,17 +247,17 @@ The endpoint must speak the same APIs as the Subconscious gateway: Anthropic Mes
 
 | Agent | Runs |
 | --- | --- |
-| `claude` | `claude -p -- PROMPT` |
+| `claude` | `claude -p`, with the prompt on stdin |
 | `codex` | `codex exec -- PROMPT` |
 | `opencode` | `opencode run`, with the prompt on stdin |
 | `pi` | `pi --print`, with the prompt on stdin |
 | `dsh` | `dsh --profile headless`, with the prompt on stdin |
 
-The prompt is always the argument after `headless`, including for `dsh`, which no longer reads a task piped into subc. Where the table says stdin, subc passes the prompt that way so it reaches the agent unchanged even when it starts with `-` or `@`. On Windows only `dsh` supports headless runs.
+The prompt is always the argument after `headless`, including for `dsh`, which no longer reads a task piped into subc. On macOS and Linux, a prompt of `-` is the exception: subc then reads the prompt from its own stdin, so the task text is not in subc's command line either. Where the table says stdin, subc passes the prompt that way. It then reaches the agent unchanged even when it starts with `-` or `@`, and it is not in the agent's command line, where a process list shows it. An agent that takes its prompt as an argument — only `codex` today — cannot accept `-`, because the task would be exposed in its command line again; such a run is refused. On Windows only `dsh` supports headless runs. Pass the prompt as an argument there. Windows treats `-` as a literal one-character prompt.
 
 The exit status is the agent's own. Pi 1.0.1 exits 1 when the model request fails in its default text output, but 0 with `--mode json`, so check its JSON output for errors. Pi also trims whitespace around a prompt it reads from stdin.
 
-A blank prompt, and `-h` or `--help` anywhere in a headless run, are refused so a scripted run never reports success without doing the task.
+On macOS and Linux, a blank prompt, a `-` prompt with nothing on stdin, a `-` prompt for an agent that takes its prompt as an argument, and `-h` or `--help` anywhere in a headless run, are refused so a scripted run never reports success without doing the task.
 
 Stopping subc with SIGTERM or SIGHUP stops the agent too. SIGKILL cannot be forwarded, so a runner that may kill subc should start it in its own process group and kill the group.
 

@@ -49,10 +49,9 @@
       "--settings",
       "${SUBC_CLAUDE_SETTINGS}",
       "{args}",
-      "-p",
-      "--",
-      "{prompt}"
+      "-p"
     ],
+    "headless_stdin": "{prompt}",
     "headless_platforms": ["darwin", "linux"],
     "resume": ["--resume", "{sessionId}"],
     "handoff": ["{prompt}"],
