@@ -182,6 +182,9 @@ func TestUpdateProfileValueReplacesDuplicateDefinitions(t *testing.T) {
 		t.Fatal(err)
 	}
 	result := string(data)
+	if !strings.Contains(result, "export\tGATEWAY_URL=https://new.example\n") {
+		t.Fatalf("exported definition lost its prefix or value: %q", result)
+	}
 	for _, stale := range []string{
 		"first.example", "last.example", "nbsp.example", "vtab.example", "export-space.example",
 	} {

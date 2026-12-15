@@ -849,7 +849,8 @@ func updateProfileValue(path, key, value string) error {
 		// definitions with leading Unicode whitespace are still definitions.
 		assignment := profileAssignmentPattern.FindStringSubmatch(strings.TrimFunc(line, isProfileSpace))
 		if len(assignment) > 1 && assignment[1] == key {
-			lines[index] = prefix + value
+			before, _, _ := strings.Cut(line, "=")
+			lines[index] = before + "=" + value
 			found = true
 		}
 	}
