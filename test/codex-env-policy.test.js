@@ -623,3 +623,33 @@ test('the passthrough guard leaves a user list alone when snapshots are off', ()
     ['-c', 'features.shell_snapshot=false'],
   );
 });
+
+test('normalizes snapshot feature options and spaced assignments', () => {
+  for (const union of [null, ['fixture']]) {
+    assert.deepEqual(
+      guardCodexPassthroughArgs(
+        ['--enable', 'shell_snapshot', '--enable', 'apps'],
+        union,
+      ),
+      ['--disable', 'shell_snapshot', '--enable', 'apps'],
+    );
+    assert.deepEqual(
+      guardCodexPassthroughArgs(['--enable=shell_snapshot'], union),
+      ['--disable=shell_snapshot'],
+    );
+    assert.deepEqual(
+      guardCodexPassthroughArgs(
+        ['--config', ' features.shell_snapshot = true '],
+        union,
+      ),
+      ['--config', 'features.shell_snapshot=false'],
+    );
+  }
+  assert.deepEqual(
+    guardCodexPassthroughArgs(
+      ['-c', ' shell_environment_policy.exclude = ["extra"] '],
+      ['fixture'],
+    ),
+    ['-c', 'shell_environment_policy.exclude=["fixture","extra"]'],
+  );
+});

@@ -471,17 +471,12 @@ export function snapshotExcludeUnion(env) {
   );
 }
 
-// A -c assignment word starts with one of these when it overrides a piece
-// of the snapshot guard: the exclude list the launch unions in, or the
-// switch that decides whether a snapshot is written at all — including a
-// whole `features` or `shell_environment_policy` table, whose nested keys
-// Codex reads the same way.
-const GUARDED_ASSIGNMENTS = [
-  ['shell_environment_policy.exclude=', 'exclude'],
-  ['features.shell_snapshot=', 'feature'],
-  ['shell_environment_policy=', 'policy'],
-  ['features=', 'features'],
-];
+const GUARDED_ASSIGNMENTS = new Map([
+  ['shell_environment_policy.exclude', 'exclude'],
+  ['features.shell_snapshot', 'feature'],
+  ['shell_environment_policy', 'policy'],
+  ['features', 'features'],
+]);
 
 /**
  * The flag text before a config assignment embedded in one word
@@ -755,6 +750,15 @@ export function guardCodexPassthroughArgs(words, union) {
   };
   for (let i = 0; i < out.length; i++) {
     const word = out[i];
+    if (word === '--enable=shell_snapshot') {
+      out[i] = '--disable=shell_snapshot';
+      continue;
+    }
+    if (word === '--enable' && out[i + 1] === 'shell_snapshot') {
+      out[i] = '--disable';
+      i++;
+      continue;
+    }
     let index;
     let prefix;
     if (word === '-c' || word === '--config') {
@@ -767,11 +771,11 @@ export function guardCodexPassthroughArgs(words, union) {
       index = i;
     }
     const assignment = out[index].slice(prefix.length);
-    const guarded = GUARDED_ASSIGNMENTS.find(([lead]) =>
-      assignment.startsWith(lead),
-    );
-    if (!guarded) continue;
-    const [, kind] = guarded;
+    const equals = assignment.indexOf('=');
+    if (equals < 0) continue;
+    const kind = GUARDED_ASSIGNMENTS.get(assignment.slice(0, equals).trim());
+    if (!kind) continue;
+    const value = assignment.slice(equals + 1).trim();
     // A shell_snapshot override, true or false, must not re-enable what the
     // launch turned off; nothing after this word can undo the rewrite.
     if (kind === 'feature') {
@@ -785,10 +789,7 @@ export function guardCodexPassthroughArgs(words, union) {
     // other settings survive. A table this reader cannot scan with
     // certainty fails closed the same way.
     if (kind === 'features') {
-      const snapshot = inlineTableValue(
-        assignment.slice('features='.length),
-        'shell_snapshot',
-      );
+      const snapshot = inlineTableValue(value, 'shell_snapshot');
       if (snapshot !== 'false' && snapshot !== 'absent') forceOffAfter(index);
       continue;
     }
@@ -797,9 +798,7 @@ export function guardCodexPassthroughArgs(words, union) {
     // they wrote it.
     if (!union) continue;
     if (kind === 'exclude') {
-      const theirs = parseStringArray(
-        assignment.slice('shell_environment_policy.exclude='.length),
-      );
+      const theirs = parseStringArray(value);
       if (theirs) {
         out[index] =
           `${prefix}shell_environment_policy.exclude=${JSON.stringify(unionExclude(union, theirs))}`;
