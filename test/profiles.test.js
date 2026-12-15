@@ -824,6 +824,22 @@ test('config validates and normalizes URL updates', async () => {
   assert.equal(profile.values.GATEWAY_URL, 'https://gateway-staging.example');
 });
 
+test('config URL flags preserve the same path as the update commands', async () => {
+  const url = 'https://staging.example/team';
+  for (const [flag, update, key] of [
+    ['--gateway-url', profiles.updateUrlCommand, 'GATEWAY_URL'],
+    ['--platform-url', profiles.updatePlatformUrlCommand, 'PLATFORM_URL'],
+  ]) {
+    await profiles.configCommand([flag, url], 'config-path', {
+      profileExplicit: true,
+    });
+    await update([url], { profileName: 'update-path' });
+    for (const name of ['config-path', 'update-path']) {
+      assert.equal((await profiles.loadProfile(name)).values[key], url);
+    }
+  }
+});
+
 test('saving a profile again adds no settings the template leaves out', async () => {
   const first = await profiles.ensureProfile('stable', 'sk-stable');
   const before = await fs.readFile(first.path, 'utf-8');
