@@ -12,7 +12,6 @@ import {
   renderUpdateNotice,
   renderUpdateOptions,
   showUpdateNotice,
-  UPDATE_CHECK_CACHE_TTL_MS,
 } from '../bin/update-check.js';
 
 process.env.NO_COLOR = '1';
@@ -240,6 +239,12 @@ test('the update check cache', async () => {
   // answer is cached for a day: a fresh cache answers without a request, a
   // stale one refetches and rewrites itself, and a failed fetch leaves the
   // previous answer alone so the next launch retries.
+  //
+  // The TTL arrived with the cache itself, so it is read through the module
+  // namespace instead of a named import: on the revision before the cache
+  // existed this file must still load, so the check below fails there on the
+  // missing cache behavior rather than on a module-link error.
+  const { UPDATE_CHECK_CACHE_TTL_MS } = await import('../bin/update-check.js');
   const file = await cacheFile();
   await writeCache(file, '99.0.0', Date.now());
   const output = [];
