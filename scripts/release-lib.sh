@@ -279,6 +279,21 @@ release_exists() {
     gh api "repos/$(repo_slug)/releases/tags/$1" >/dev/null 2>&1
 }
 
+# half_done_release: prints the SHA of the newest release tag when that tag
+# carries a release but has no GitHub Release: a run canceled between the tag
+# push and `gh release create`. The pending scan cannot see this shape,
+# because the tag exists. Returns 1 otherwise. Tags whose commit is not a
+# release by this automation's rules (the Release Please era) never match.
+half_done_release() {
+    local latest sha
+    latest="$(latest_release_tag)"
+    [[ -n "$latest" ]] || return 1
+    sha="$(git rev-parse "${latest}^{commit}")"
+    release_version_of_commit "$sha" >/dev/null || return 1
+    release_exists "$latest" && return 1
+    echo "$sha"
+}
+
 # ensure_release_labels: create the automation labels if missing. Idempotent.
 ensure_release_labels() {
     local label color description

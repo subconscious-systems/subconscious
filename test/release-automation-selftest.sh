@@ -117,6 +117,11 @@ expect "first-parent scan reports the merge only" \
     "$(printf '%s\t%s' "$merge_sha" 9.4.2)"
 git tag v9.4.2 "$merge_sha"
 expect "one tag settles the merge" "$(pending_releases)" ""
+# release_exists calls the GitHub API; stub it for the half-done check.
+release_exists() { return 1; }
+expect "a newest tag without its GitHub Release is half-done" "$(half_done_release)" "$merge_sha"
+release_exists() { return 0; }
+expect "a newest tag with its GitHub Release is done" "$(half_done_release || echo none)" "none"
 expect "publish gate accepts the release tag" \
     "$( (verify_release_tag v9.4.2 >/dev/null && echo ok) 2>/dev/null || echo refused)" "ok"
 expect "numeric tag order" "$(latest_release_tag)" "v9.4.2"
