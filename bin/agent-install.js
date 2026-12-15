@@ -18,8 +18,15 @@ import { compareVersions } from './update-check.js';
  * Common locations a freshly-installed coding-agent binary lands in but which
  * are often NOT on the current process's PATH (e.g. aider/claude install into
  * `~/.local/bin`; npm globals into the npm prefix bin). Best-effort, deduped.
+ *
+ * One launch asks for this list several times (binary lookup, the version
+ * probe's env, the launch env), and each miss starts a full npm CLI just to
+ * print its prefix. The answer depends only on the platform, the home
+ * directory, and PATH, so it is memoized per distinct key.
  */
-export function candidateBinDirs() {
+const candidateBinDirsCache = new Map();
+
+function computeCandidateBinDirs() {
   const home = os.homedir();
   const dirs = [];
 
@@ -53,6 +60,17 @@ export function candidateBinDirs() {
 
   // Dedupe, drop empties.
   return [...new Set(dirs.filter(Boolean))];
+}
+
+export function candidateBinDirs() {
+  const key = `${process.platform}\0${os.homedir()}\0${process.env.PATH ?? ''}`;
+  let dirs = candidateBinDirsCache.get(key);
+  if (!dirs) {
+    dirs = computeCandidateBinDirs();
+    candidateBinDirsCache.set(key, dirs);
+  }
+  // A copy per call: a caller filtering its result must not poison the cache.
+  return [...dirs];
 }
 
 /** The binary directory the agent's own installer uses, if it declares one. */
