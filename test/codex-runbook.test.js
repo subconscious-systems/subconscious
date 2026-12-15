@@ -29,8 +29,11 @@ await fs.writeFile(
   fakeCodex,
   `#!/bin/sh
 # The runbook probes the installed Codex version before it execs codex; a
-# probe prints only the version and touches no capture file.
+# probe prints only the version and touches no capture file. It also counts
+# itself when CODEX_PROBE_LOG is set, so a test can tell how many probes a
+# whole launch made.
 if [ "$1" = "--version" ]; then
+  [ -n "$CODEX_PROBE_LOG" ] && printf 'probe\\n' >> "$CODEX_PROBE_LOG"
   printf 'codex-cli %s\\n' "\${FAKE_CODEX_VERSION:-0.175.0}"
   exit 0
 fi
@@ -335,6 +338,41 @@ test('the launch still authenticates and compacts after the snapshot guard', asy
   );
 });
 
+test('a codex launch probes the installed version exactly once', async () => {
+  // Reading the version gates the shell-snapshot decision, and starting the
+  // codex binary twice per launch (once in the launcher, once again in the
+  // runbook) is pure startup cost. The launcher probes and hands the runbook
+  // what it read, so a whole launch runs `codex --version` once.
+  const probeLog = path.join(testDir, 'codex-probes');
+  const { args } = await captureCliResult({ CODEX_PROBE_LOG: probeLog });
+  const probes = (await fs.readFile(probeLog, 'utf8')).trim().split('\n');
+  assert.equal(probes.length, 1, `expected one probe, saw: ${probes.join()}`);
+  // What the one probe read is what gated the launch: the stub's default
+  // version honors the exclude list, so snapshots stay on.
+  assert.ok(!args.includes('features.shell_snapshot=false'), args.join(' '));
+});
+
+test('a caller-set SUBC_CODEX_VERSION is discarded before the launch', async () => {
+  // The runbook trusts SUBC_CODEX_VERSION to skip its own probe, so an
+  // inherited value must never reach it: a stale or hand-set value claiming a
+  // fixed codex would silently turn the snapshot guard off. runbookEnv
+  // recomputes it from this launch's own probe, and the runbook drops it
+  // before codex runs, so it never reaches the Codex environment either.
+  const { args } = await captureCliResult({
+    SUBC_CODEX_VERSION: '9.9.9',
+    FAKE_CODEX_VERSION: '0.143.0',
+  });
+  assert.ok(
+    args.includes('features.shell_snapshot=false'),
+    `the probed 0.143.0 must win the gate over the caller's value: ${args.join(' ')}`,
+  );
+  const lines = (await fs.readFile(capturedEnv, 'utf8')).split('\n');
+  assert.ok(
+    !lines.some((line) => line.startsWith('SUBC_CODEX_')),
+    'internal policy plumbing must not reach Codex',
+  );
+});
+
 test('an old Codex turns shell snapshots off entirely', async () => {
   // Codex applies shell_environment_policy.exclude to snapshots only since
   // 0.158.0 (openai/codex#48099). On older versions the exclude list would
@@ -385,6 +423,42 @@ test('an old Codex turns shell snapshots off entirely', async () => {
       `${version} honors the exclude list and keeps snapshots: ${recent.join(' ')}`,
     );
   }
+});
+
+test('a passed version gates shell snapshots exactly like a probed one', async () => {
+  // The launcher hands the runbook the version it probed itself as
+  // SUBC_CODEX_VERSION, so the runbook can skip its own probe. The same gate
+  // has to hold for a passed value: an old codex or a pre-release of 0.158.0
+  // turns snapshots off, a release from the fix onward does not, and a value
+  // that is not a version is ignored in favor of the probe.
+  for (const version of ['0.143.0', '0.158.0-beta.1', '0.158.0-rc.2']) {
+    const args = await captureArgs({
+      SUBC_CODEX_VERSION: version,
+      FAKE_CODEX_VERSION: '0.175.0',
+    });
+    assert.ok(
+      args.includes('features.shell_snapshot=false'),
+      `a passed ${version} must turn snapshots off: ${args.join(' ')}`,
+    );
+  }
+  for (const version of ['0.158.0', '0.175.0']) {
+    const args = await captureArgs({
+      SUBC_CODEX_VERSION: version,
+      FAKE_CODEX_VERSION: '0.143.0',
+    });
+    assert.ok(
+      !args.includes('features.shell_snapshot=false'),
+      `a passed ${version} honors the exclude list and keeps snapshots: ${args.join(' ')}`,
+    );
+  }
+  const unreadablePassed = await captureArgs({
+    SUBC_CODEX_VERSION: 'garbage',
+    FAKE_CODEX_VERSION: '0.143.0',
+  });
+  assert.ok(
+    unreadablePassed.includes('features.shell_snapshot=false'),
+    `an unparseable passed value must fall back to the probe: ${unreadablePassed.join(' ')}`,
+  );
 });
 
 test('the Codex help tells users to delete old snapshot files', () => {

@@ -211,7 +211,12 @@ export function versionNeedsUpgrade(installed, minimum) {
   );
 }
 
-export function readClaudeVersion(bin, binDir, options = {}) {
+/**
+ * The agent's raw `--version` output, or null when it cannot be read. The
+ * raw text keeps details a parser would drop (a pre-release suffix), so one
+ * probe can serve several readers.
+ */
+export function readAgentVersionText(bin, binDir, options = {}) {
   const execFile = options.execFileSync || execFileSync;
   try {
     const stdout = execFile(bin, ['--version'], {
@@ -227,24 +232,36 @@ export function readClaudeVersion(bin, binDir, options = {}) {
       },
       timeout: options.timeoutMs ?? 3000,
     });
-    return parseClaudeVersion(
-      typeof stdout === 'string' ? stdout : stdout?.toString?.(),
-    );
+    if (typeof stdout === 'string') return stdout;
+    return stdout?.toString?.() ?? null;
   } catch {
     return null;
   }
 }
 
-/** Warn, without blocking, when the agent is older than its minimum version. */
+export function readClaudeVersion(bin, binDir, options = {}) {
+  return parseClaudeVersion(readAgentVersionText(bin, binDir, options));
+}
+
+/** Warn, without blocking, when the agent is older than its minimum version.
+ * Returns the raw `--version` output, or null when it could not be read, so
+ * a caller that already has a use for the probe's answer need not run it
+ * again; pass the same text back in as `versionText`.
+ */
 export async function ensureMinimumVersion(
   agent,
   binDir,
-  { mayPrompt = true } = {},
+  { mayPrompt = true, versionText, execFileSync: execFile } = {},
 ) {
   const minimum = agent.install.minimum_version;
-  if (!minimum) return;
-  const version = readClaudeVersion(agentBinary(agent), binDir);
-  if (!versionNeedsUpgrade(version, minimum)) return;
+  if (!minimum) return versionText ?? null;
+  const raw =
+    versionText ??
+    readAgentVersionText(agentBinary(agent), binDir, {
+      execFileSync: execFile,
+    });
+  const version = parseClaudeVersion(raw);
+  if (!versionNeedsUpgrade(version, minimum)) return raw;
 
   console.error(
     `\n  Minimum supported ${agent.name} version is ${minimum}. Your version is ${version}. Upgrade to get the best experience.\n`,
@@ -259,4 +276,5 @@ export async function ensureMinimumVersion(
     await waitForEnter(`  ${c.dim}Press Enter to continue.${c.reset} `);
     console.error('');
   }
+  return raw;
 }
