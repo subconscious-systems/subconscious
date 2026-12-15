@@ -209,6 +209,8 @@ test('empty or unusable indexes fall back to valid session transcripts', async (
     };
     await fs.writeFile(indexes.claude, content);
     await fs.writeFile(indexes.codex, content);
+    const newest = new Date(Date.now() + 60000);
+    await fs.utimes(indexes.codex, newest, newest);
     const sessions = await discoverSessions({
       roots,
       indexes,
@@ -239,6 +241,23 @@ test('empty or unusable indexes fall back to valid session transcripts', async (
     assert.deepEqual(
       limited.map((session) => session.key),
       ['claude:claude-id'],
+    );
+    const limitedCodex = await discoverSessions({
+      roots: {
+        ...roots,
+        claude: path.join(root, 'missing-claude'),
+        pi: path.join(root, 'missing-pi'),
+      },
+      indexes: {
+        claude: path.join(root, 'missing-index'),
+        codex: indexes.codex,
+      },
+      execute: () => ({ status: 1 }),
+      max: 1,
+    });
+    assert.deepEqual(
+      limitedCodex.map((session) => session.key),
+      ['codex:codex-id'],
     );
   }
 });
