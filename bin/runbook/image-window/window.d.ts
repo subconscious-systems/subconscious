@@ -23,4 +23,3 @@ export declare function windowImages(
   softBytes?: number,
   hardBytes?: number,
 ): unknown;
-export declare function windowFetch(fetchFn: typeof fetch): typeof fetch;
