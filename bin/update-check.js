@@ -7,10 +7,12 @@ import { fileURLToPath } from 'node:url';
 import { LOGO_ART_SMALL_LINES } from './branding.js';
 import { c, colorEnabled } from './colors.js';
 import { proxyAwareFetch } from './network.js';
+import { configDir } from './profiles.js';
 import { spawnWindows } from './windows/process.js';
 
 export const PACKAGE_NAME = 'subconscious-cli';
 export const UPDATE_CHECK_TIMEOUT_MS = 1500;
+export const UPDATE_CHECK_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 export const INSTALL_SCRIPT_URL =
   'https://raw.githubusercontent.com/subconscious-systems/subconscious/main/scripts/install.sh';
 
@@ -160,6 +162,52 @@ export async function currentVersion() {
     await fs.readFile(new URL('../package.json', import.meta.url), 'utf-8'),
   );
   return pkg.version;
+}
+
+/** Where the latest-version lookup is cached, inside the subc config dir. */
+export function updateCacheFile(dir = configDir()) {
+  return path.join(dir, 'update-check.json');
+}
+
+async function readCachedLatestVersion(file, ttlMs) {
+  try {
+    const cached = JSON.parse(await fs.readFile(file, 'utf-8'));
+    const version = isVersion(cached?.version) ? cached.version : null;
+    const checkedAt = Number(cached?.checkedAt);
+    if (!version || !Number.isFinite(checkedAt)) return null;
+    return Date.now() - checkedAt < ttlMs ? version : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writeCachedLatestVersion(file, version) {
+  try {
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(
+      file,
+      `${JSON.stringify({ version, checkedAt: Date.now() })}\n`,
+      { mode: 0o600 },
+    );
+  } catch {
+    // Best-effort: a read-only config dir must not break the update check.
+  }
+}
+
+/**
+ * The latest published version, from the per-user cache while it is fresh,
+ * else from the npm registry — which then refreshes the cache. The check
+ * runs before every launch, so one registry round trip a day keeps its
+ * wait off most launches without delaying a notice by more than that.
+ */
+export async function cachedLatestVersion(options = {}) {
+  const file = options.cacheFile ?? updateCacheFile();
+  const ttlMs = options.ttlMs ?? UPDATE_CHECK_CACHE_TTL_MS;
+  const cached = await readCachedLatestVersion(file, ttlMs);
+  if (cached) return cached;
+  const version = await fetchLatestVersion(options);
+  await writeCachedLatestVersion(file, version);
+  return version;
 }
 
 export async function fetchLatestVersion(options = {}) {
@@ -371,9 +419,11 @@ export async function showUpdateNotice(options = {}) {
     const installedVersion = options.currentVersion || (await currentVersion());
     const latestVersion =
       options.latestVersion ||
-      (await fetchLatestVersion({
+      (await cachedLatestVersion({
         fetchImpl: options.fetchImpl,
         timeoutMs: options.timeoutMs,
+        cacheFile: options.updateCacheFile,
+        ttlMs: options.updateCacheTtlMs,
       }));
     if (compareVersions(latestVersion, installedVersion) <= 0) return null;
 
