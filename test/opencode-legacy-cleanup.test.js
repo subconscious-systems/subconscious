@@ -7,6 +7,14 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { windowsSetup } from '../bin/windows/setup.js';
 
+const cli = fileURLToPath(new URL('../bin/cli.js', import.meta.url));
+const ownedModels = [
+  'subconscious-cli/subconscious/test',
+  'subconscious/subconscious/test',
+];
+const customModel = 'subconscious-cli-custom/test';
+const ownedProviders = ['subconscious', 'subconscious-cli'];
+
 async function fixture(model) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'subc-open-legacy-'));
   const directory = path.join(root, '.opencode');
@@ -16,7 +24,9 @@ async function fixture(model) {
     file,
     JSON.stringify({
       provider: {
+        subconscious: { name: 'Current gateway' },
         'subconscious-cli': { name: 'Legacy gateway' },
+        'subconscious-cli-custom': { name: 'User namespace' },
         other: { name: 'Keep this' },
       },
       model,
@@ -26,27 +36,50 @@ async function fixture(model) {
   return { root, file };
 }
 
-test('native OpenCode cleanup recognizes and removes the legacy provider namespace', async () => {
-  for (const model of [
+async function legacyOnlyFixture(model) {
+  const { root, file } = await fixture(model);
+  const document = JSON.parse(await fs.readFile(file, 'utf8'));
+  delete document.provider.subconscious;
+  await fs.writeFile(file, JSON.stringify(document));
+  return { root, file };
+}
+
+function assertCleaned(document, model) {
+  for (const id of ownedProviders)
+    assert.equal(document.provider[id], undefined, id);
+  assert.deepEqual(document.provider, {
+    'subconscious-cli-custom': { name: 'User namespace' },
+    other: { name: 'Keep this' },
+  });
+  assert.equal(document.model, model === customModel ? customModel : undefined);
+  assert.equal(document.theme, 'keep-this');
+}
+
+test('Windows OpenCode status reports a legacy-only subconscious-cli integration', async () => {
+  const { root } = await legacyOnlyFixture(
     'subconscious-cli/subconscious/test',
-    'subconscious/subconscious/test',
-    'subconscious-cli-custom/test',
-  ]) {
+  );
+  try {
+    const messages = [];
+    await windowsSetup(
+      'opencode',
+      'status',
+      [],
+      {},
+      { home: root, log: (message) => messages.push(message) },
+    );
+    assert.ok(
+      messages.some((message) => message.includes('legacy integration exists')),
+    );
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('Windows OpenCode cleanup removes both owned providers and clears their model selections', async () => {
+  for (const model of [...ownedModels, customModel]) {
     const { root, file } = await fixture(model);
     try {
-      const messages = [];
-      await windowsSetup(
-        'opencode',
-        'status',
-        [],
-        {},
-        { home: root, log: (message) => messages.push(message) },
-      );
-      assert.ok(
-        messages.some((message) =>
-          message.includes('legacy integration exists'),
-        ),
-      );
       await windowsSetup(
         'opencode',
         'uninstall',
@@ -54,54 +87,34 @@ test('native OpenCode cleanup recognizes and removes the legacy provider namespa
         {},
         { home: root, log: () => {} },
       );
-      const document = JSON.parse(await fs.readFile(file, 'utf8'));
-      assert.deepEqual(document.provider, { other: { name: 'Keep this' } });
-      assert.equal(document.theme, 'keep-this');
-      assert.equal(
-        document.model,
-        model.startsWith('subconscious-cli-custom/') ? model : undefined,
-      );
+      assertCleaned(JSON.parse(await fs.readFile(file, 'utf8')), model);
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }
   }
 });
 
-test('Unix OpenCode cleanup clears a model selected from either owned namespace', {
+test('Unix OpenCode uninstall removes both owned providers and clears their model selections', {
   skip: process.platform === 'win32',
 }, async () => {
-  for (const model of [
-    'subconscious-cli/subconscious/test',
-    'subconscious/subconscious/test',
-    'subconscious-cli-custom/test',
-  ]) {
+  for (const model of [...ownedModels, customModel]) {
     const { root, file } = await fixture(model);
     try {
       const result = spawnSync(
-        'bash',
-        [
-          fileURLToPath(
-            new URL('../bin/runbook/opencode/install.sh', import.meta.url),
-          ),
-          'uninstall',
-        ],
+        process.execPath,
+        [cli, 'opencode', 'uninstall'],
         {
           encoding: 'utf8',
           env: {
             ...process.env,
             HOME: root,
             XDG_CONFIG_HOME: path.join(root, '.config'),
+            SUBC_DISABLE_UPDATE_CHECK: '1',
           },
         },
       );
       assert.equal(result.status, 0, result.stderr);
-      const document = JSON.parse(await fs.readFile(file, 'utf8'));
-      assert.deepEqual(document.provider, { other: { name: 'Keep this' } });
-      assert.equal(
-        document.model,
-        model.startsWith('subconscious-cli-custom/') ? model : undefined,
-      );
-      assert.equal(document.theme, 'keep-this');
+      assertCleaned(JSON.parse(await fs.readFile(file, 'utf8')), model);
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }
