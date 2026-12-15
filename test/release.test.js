@@ -12,23 +12,26 @@ const guard = fileURLToPath(
 const hooks = fileURLToPath(
   new URL('../scripts/install-git-hooks.js', import.meta.url),
 );
+const selftest = fileURLToPath(
+  new URL('./release-automation-selftest.sh', import.meta.url),
+);
 
-test('direct npm publishing is blocked outside the Release Please workflow', () => {
+test('direct npm publishing is blocked outside the npm-publish workflow', () => {
   const direct = spawnSync(process.execPath, [guard], {
     encoding: 'utf8',
-    env: { ...process.env, SUBCONSCIOUS_RELEASE_PLEASE: '' },
+    env: { ...process.env, SUBCONSCIOUS_RELEASE_AUTOMATION: '' },
   });
   assert.notEqual(direct.status, 0);
-  assert.match(direct.stderr, /Release Please/);
+  assert.match(direct.stderr, /npm-publish workflow/);
 
   const scripted = spawnSync(process.execPath, [guard], {
     encoding: 'utf8',
-    env: { ...process.env, SUBCONSCIOUS_RELEASE_PLEASE: '1' },
+    env: { ...process.env, SUBCONSCIOUS_RELEASE_AUTOMATION: '1' },
   });
   assert.equal(scripted.status, 0, scripted.stderr);
 });
 
-test('the CLI package only publishes from the Release Please workflow', async () => {
+test('the CLI package only publishes from the npm-publish workflow', async () => {
   const pkg = JSON.parse(
     await fs.readFile(new URL('../package.json', import.meta.url), 'utf8'),
   );
@@ -39,17 +42,48 @@ test('the CLI package only publishes from the Release Please workflow', async ()
   assert.equal(pkg.scripts.prepare, 'node scripts/install-git-hooks.js');
 
   const workflow = await fs.readFile(
-    new URL('../.github/workflows/release-please.yaml', import.meta.url),
+    new URL('../.github/workflows/npm-publish.yml', import.meta.url),
     'utf8',
   );
   assert.equal(pkg.dependencies, undefined);
 
-  assert.match(workflow, /SUBCONSCIOUS_RELEASE_PLEASE: "1"/);
+  assert.match(workflow, /tags:\s+- "v\*\.\*\.\*"/);
+  assert.match(workflow, /verify_release_tag "\$GITHUB_REF_NAME"/);
+  assert.ok(
+    workflow.indexOf('verify_release_tag') <
+      workflow.indexOf('npm publish --access public'),
+    'the release tag is verified before npm publish',
+  );
+  assert.match(workflow, /SUBCONSCIOUS_RELEASE_AUTOMATION: "1"/);
   assert.match(workflow, /npm publish --access public/);
   assert.match(workflow, /id-token: write/);
   assert.match(workflow, /name: sbom-buildinfo/);
   assert.match(workflow, /go version -m/);
   assert.doesNotMatch(workflow, /NPM_TOKEN/);
+});
+
+test('Release Please is gone and the release automation runs on main', async () => {
+  for (const gone of [
+    '../.github/workflows/release-please.yaml',
+    '../release-please-config.json',
+    '../.release-please-manifest.json',
+  ]) {
+    await assert.rejects(fs.access(new URL(gone, import.meta.url)));
+  }
+  const workflow = await fs.readFile(
+    new URL('../.github/workflows/release-automation.yml', import.meta.url),
+    'utf8',
+  );
+  assert.match(workflow, /push:\s+branches:\s+- main/);
+  assert.match(workflow, /secrets\.RELEASE_GITHUB_TOKEN/);
+  assert.match(workflow, /bash scripts\/release-automation\.sh/);
+});
+
+test('release automation helpers pass their selftest', {
+  skip: process.platform === 'win32' && 'needs bash and python3',
+}, () => {
+  const result = spawnSync('bash', [selftest], { encoding: 'utf8' });
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
 });
 
 test('supply-chain CI audits npm, Go, and uploads the SBOM', async () => {

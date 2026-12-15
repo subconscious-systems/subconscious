@@ -671,4 +671,4 @@ subc feedback -s "Bug" -m "Playground won't load"
 
 ## Contributing
 
-Setup, commit message rules, and local checks are in [CONTRIBUTING.md](CONTRIBUTING.md). `npm install` installs the commit-message hook. Version bumps and the changelog are created by Release Please when a release pull request merges to `main`.
+Setup, commit message rules, and local checks are in [CONTRIBUTING.md](CONTRIBUTING.md). `npm install` installs the commit-message hook. Version bumps and release notes come from the release automation when its release pull request merges to `main`.

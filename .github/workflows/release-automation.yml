@@ -1,0 +1,104 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+
+# Release orchestration, ported from houston and api-gateway. Runs after every
+# push to `main` (PR merges land there as pushes):
+#
+#   normal merge      -> rebuild the one rolling release PR
+#                        (automation/release -> main) from the latest `main`,
+#                        with GitHub-generated notes as the PR body
+#
+#   release PR merge  -> promote that exact commit: tag vX.Y.Z and publish the
+#                        GitHub Release with generated notes. The tag push
+#                        starts npm-publish.yml. Never also create the next
+#                        release PR in the same run.
+#
+# Pushes with the default GITHUB_TOKEN do not trigger downstream workflows,
+# so everything here runs with RELEASE_GITHUB_TOKEN: the automation/release
+# push must trigger CI on the release PR, and the tag push must trigger
+# npm-publish.yml.
+#
+# The trigger is `push` (not workflow_run) on purpose: push-triggered
+# workflows run the workflow file from the pushed commit, so fixes to the
+# automation are live the moment they land on `main`.
+#
+# The manual dispatch completes an outstanding release (`promote`) or
+# rebuilds the rolling PR (`update-pr`), so recovery never needs a laptop
+# with the token.
+#
+# Cancel-in-progress is safe: promotion is idempotent, and a later run finds
+# and finishes any half-done promotion (see scripts/release-automation.sh).
+
+name: Release automation
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      command:
+        description: what to run
+        required: true
+        default: promote
+        type: choice
+        options:
+          - promote
+          - update-pr
+      sha:
+        description: release merge SHA to promote (empty = the oldest untagged release on main)
+        required: false
+        default: ""
+        type: string
+      bump:
+        description: force the next release bump level for update-pr (empty = patch, or the release-PR label)
+        required: false
+        default: ""
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release-automation
+  cancel-in-progress: true
+
+jobs:
+  orchestrate:
+    name: Release automation
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ secrets.RELEASE_GITHUB_TOKEN }}
+    steps:
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_GITHUB_TOKEN }}
+
+      - name: Orchestrate release
+        env:
+          BUMP: ${{ inputs.bump }}
+          COMMAND: ${{ inputs.command }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            args=()
+            if [[ "$COMMAND" == "promote" ]]; then
+              args+=(--promote)
+              if [[ -n "$SHA" ]]; then
+                args+=("$SHA")
+              fi
+            elif [[ "$COMMAND" == "update-pr" ]]; then
+              args+=(--update-pr)
+              if [[ -n "$BUMP" ]]; then
+                args+=("$BUMP")
+              fi
+            else
+              echo "release: unknown dispatch command: $COMMAND" >&2
+              exit 1
+            fi
+            bash scripts/release-automation.sh "${args[@]}"
+          else
+            bash scripts/release-automation.sh "$GITHUB_SHA" "$BUMP"
+          fi

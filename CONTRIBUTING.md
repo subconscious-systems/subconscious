@@ -23,38 +23,22 @@ npm run prepare
 
 ## Commit messages
 
-Every commit subject must be a [conventional commit](https://www.conventionalcommits.org/) that Release Please understands:
+Every commit subject must be a [conventional commit](https://www.conventionalcommits.org/):
 
 ```text
 <type>: <subject>
 <type>(<scope>): <subject>
 ```
 
-Allowed types:
-
-| Type | npm release |
-| --- | --- |
-| `feat` | minor |
-| `fix` | patch |
-| `perf` | patch |
-| `revert` | patch |
-| `refactor` | none |
-| `docs` | none |
-| `test` | none |
-| `build` | none |
-| `ci` | none |
-| `chore` | none |
-
-`docs:`, `chore:`, and `ci:` do not cut an npm release. `feat:`, `fix:`, and `perf:` do. A scope is optional, as in `fix(cli): accept arrow keys in the base URL prompt`.
+Allowed types: `feat`, `fix`, `perf`, `revert`, `refactor`, `docs`, `test`, `build`, `ci`, and `chore`. A scope is optional, as in `fix(cli): accept arrow keys in the base URL prompt`. The type does not set the release version. See [Publishing](#publishing).
 
 The hook rejects any other subject. The same rules run in CI on every commit in the pull request, so `--no-verify` still fails in review.
 
 ## Do not edit by hand
 
-- `package.json` `version`
-- `CHANGELOG.md`
+- `version` in `package.json` and `package-lock.json`
 
-Release Please updates the version and changelog when its release pull request merges.
+The release automation sets the version in the release pull request. GitHub Releases are the changelog.
 
 ## Agents
 
@@ -75,7 +59,16 @@ Open one pull request per change. `main` accepts changes only through a pull req
 
 ## Publishing
 
-Merging to `main` updates the Release Please pull request. Merging that pull request tags `vX.Y.Z` and publishes `subconscious-cli` to npm. Laptop `npm publish` is refused.
+`.github/workflows/release-automation.yml` cuts releases. It is the release automation that houston and api-gateway use, with `main` as the only branch.
+
+1. Every merge to `main` rebuilds one rolling release pull request, `chore(main): release X.Y.Z`, from the `automation/release` branch. Its body previews the GitHub-generated release notes.
+2. The version is a patch bump by default. For a minor or major release, add the `bump:minor` or `bump:major` label to the release pull request. Then run the `Release automation` workflow with `update-pr`, or wait for the next merge to `main`.
+3. Merging the release pull request is the release. The automation tags the merge commit `vX.Y.Z` and publishes the GitHub Release with the generated notes.
+4. The tag push starts `.github/workflows/npm-publish.yml`. It refuses a tag that is not a release merge on `main`, then publishes `subconscious-cli` to npm.
+
+Laptop `npm publish` is refused.
+
+To recover a release, run the `Release automation` workflow by hand. The `promote` command finishes an outstanding release, and `update-pr` rebuilds the release pull request. To retry npm, re-run the failed `npm publish` run.
 
 ## Daily vulnerability scan
 
@@ -83,7 +76,7 @@ Merging to `main` updates the Release Please pull request. Merging that pull req
 
 ## Maintainers: protect main
 
-`main` is covered by the repository ruleset `Protect main` (ruleset `24016657`). It requires a pull request, blocks force pushes, and requires the status checks below. Release Please pushes its own branch and a person merges that pull request, so the token user does not need a bypass on `main`.
+`main` is covered by the repository ruleset `Protect main` (ruleset `24016657`). It requires a pull request, blocks force pushes, and requires the status checks below. The release automation pushes only the `automation/release` branch and `vX.Y.Z` tags, and a person merges the release pull request. The token user does not need a bypass on `main`.
 
 Required status checks, matching the job names GitHub reports:
 
@@ -101,13 +94,13 @@ Also require a pull request before merging, and block force pushes.
 
 Repository secret, supplied by a maintainer:
 
-- `RELEASE_GITHUB_TOKEN`: a fine-grained PAT for `subconscious-systems/subconscious` with Contents read and write, and Pull requests read and write. Metadata read is included automatically.
+- `RELEASE_GITHUB_TOKEN`: a fine-grained PAT for `subconscious-systems/subconscious` with Contents read and write, and Pull requests read and write. Metadata read is included automatically. Contents write covers the release branch, the tags, and the GitHub Releases.
 
 npm publish uses [trusted publishing](https://docs.npmjs.com/trusted-publishers), not a long-lived token. On the `subconscious-cli` package settings, add one GitHub Actions trusted publisher:
 
 - Organization or user: `subconscious-systems`
 - Repository: `subconscious`
-- Workflow filename: `release-please.yaml`
+- Workflow filename: `npm-publish.yml`
 - Environment name: leave empty
 - Allowed actions: allow direct `npm publish`
 

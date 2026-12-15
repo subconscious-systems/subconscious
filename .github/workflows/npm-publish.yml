@@ -1,59 +1,41 @@
 # yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
 
-name: Release Please
+name: npm publish
+
+# scripts/promote-release.sh pushes the vX.Y.Z tag with RELEASE_GITHUB_TOKEN
+# when the rolling release PR merges. That tag push starts this workflow.
+# The first step refuses any tag that is not a release merge on `main`, so a
+# hand-pushed tag cannot publish.
+#
+# To retry a failed publish, re-run the failed run of this workflow.
 
 on:
   push:
-    branches:
-      - main
+    tags:
+      - "v*.*.*"
 
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
+
+concurrency:
+  group: npm-publish-${{ github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
-  release-please:
-    runs-on: ubuntu-latest
-    outputs:
-      release_created: ${{ steps.release.outputs.release_created }}
-      tag_name: ${{ steps.release.outputs.tag_name }}
-    steps:
-      # Keeps one release PR open against main. Merging it bumps package.json,
-      # writes CHANGELOG.md, and tags vX.Y.Z. The publish job below runs only
-      # when that tag is created.
-      #
-      # bootstrap-sha in release-please-config.json is the main commit that
-      # already published subconscious-cli@5.0.3. Commits before that SHA are
-      # not released. docs, chore, and ci commits do not open a release PR.
-      #
-      # RELEASE_GITHUB_TOKEN is a maintainer PAT that can push the release
-      # branch and open the pull request. GITHUB_TOKEN cannot. A person merges
-      # that pull request. The publish job below uses GitHub OIDC, not this PAT.
-      - name: Create or update release PR
-        id: release
-        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
-        with:
-          token: ${{ secrets.RELEASE_GITHUB_TOKEN }}
-          target-branch: main
-          config-file: release-please-config.json
-          manifest-file: .release-please-manifest.json
-
   npm-publish:
-    needs: release-please
-    if: needs.release-please.outputs.release_created == 'true'
     runs-on: ubuntu-latest
     # id-token: write lets npm exchange this job's OIDC token for a short-lived
     # publish credential. The trusted publisher on npmjs.com must name this
-    # file (release-please.yaml), org subconscious-systems, repo subconscious,
+    # file (npm-publish.yml), org subconscious-systems, repo subconscious,
     # with no environment, and must allow direct npm publish.
     permissions:
       id-token: write
       contents: read
-      actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.release-please.outputs.tag_name }}
+          fetch-depth: 0
+      - name: Verify the release tag
+        run: bash -c 'source scripts/release-lib.sh && verify_release_tag "$GITHUB_REF_NAME"'
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
@@ -68,7 +50,7 @@ jobs:
       - name: Publish to npm
         run: npm publish --access public
         env:
-          SUBCONSCIOUS_RELEASE_PLEASE: "1"
+          SUBCONSCIOUS_RELEASE_AUTOMATION: "1"
       - name: Record embedded module versions
         run: |
           files=(bin/native/*)
