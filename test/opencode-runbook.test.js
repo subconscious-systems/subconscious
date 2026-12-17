@@ -498,3 +498,64 @@ test('the OpenCode key setting is not OPENCODE_API_KEY, from the env or the prof
     else process.env.OPENCODE_API_KEY = previous;
   }
 });
+
+// The --standalone capability is a property of the installed binary, not of
+// each launch: cache it per binary identity so a warm launch starts opencode
+// once, and re-probe as soon as the binary changes.
+test('OpenCode caches the standalone probe per binary and re-probes after an update', async () => {
+  const dir = await fs.mkdtemp(path.join(testDir, 'opencode-cache-'));
+  try {
+    const binDir = path.join(dir, 'bin');
+    const home = path.join(dir, 'home');
+    const cache = path.join(dir, 'cache');
+    const calls = path.join(dir, 'calls.log');
+    await fs.mkdir(binDir);
+    await fs.mkdir(home);
+    const fake = path.join(binDir, 'opencode');
+    const writeBinary = async (major) => {
+      const helpLine =
+        major === 2
+          ? '  --standalone  Use a private server'
+          : '  --help  Show help';
+      await fs.writeFile(
+        fake,
+        '#!/bin/sh\n' +
+          'if [ -n "$CALL_LOG" ]; then printf \'call:%s\\n\' "$*" >> "$CALL_LOG"; fi\n' +
+          'if [ "$1" = "--help" ]; then\n' +
+          `  printf '%s\\n' '${helpLine}'\n` +
+          '  exit 0\n' +
+          'fi\n' +
+          'exit 0\n',
+        { mode: 0o755 },
+      );
+    };
+    await writeBinary(2);
+    const env = {
+      ...process.env,
+      HOME: home,
+      XDG_CACHE_HOME: cache,
+      PATH: `${binDir}:${process.env.PATH}`,
+      GATEWAY_URL: 'https://gateway.example',
+      API_KEY: 'sk-test',
+      MODEL: 'subconscious/glm-5.3-marathon',
+      CALL_LOG: calls,
+    };
+    const run = async () => {
+      const result = runSync(launchCommand('opencode', { env }));
+      assert.equal(result.status, 0, result.stderr);
+      return (await fs.readFile(calls, 'utf8')).split('\n').filter(Boolean);
+    };
+
+    assert.deepEqual(await run(), ['call:--help', 'call:--standalone']);
+    await fs.writeFile(calls, '');
+    assert.deepEqual(await run(), ['call:--standalone']);
+
+    await writeBinary(1);
+    const future = new Date(Date.now() + 5000);
+    await fs.utimes(fake, future, future);
+    await fs.writeFile(calls, '');
+    assert.deepEqual(await run(), ['call:--help', 'call:']);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

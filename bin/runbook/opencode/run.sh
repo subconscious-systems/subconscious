@@ -55,12 +55,38 @@ is_subcommand() {
   return 1
 }
 
+# A cheap identity for the binary a launch will exec: its resolved path is
+# the cache key, and inode, mtime, ctime and size detect a replaced or
+# updated binary without starting it. Empty when the metadata tool cannot
+# read the file, in which case the launch probes the binary instead.
+binary_identity() {
+  local target="$1" real
+  if [[ -x "$target" ]] && command -v readlink >/dev/null 2>&1; then
+    real="$(readlink -f "$target" 2>/dev/null || true)"
+    [[ -n "$real" ]] && target="$real"
+  fi
+  stat -L -c '%i:%Y:%Z:%s' "$target" 2>/dev/null && return 0
+  stat -L -f '%i:%m:%c:%z' "$target" 2>/dev/null && return 0
+  return 0
+}
+
+# One cache file per resolved binary path, under the user's cache dir.
+capability_cache_file() {
+  local resolved="$1" dir key
+  dir="${XDG_CACHE_HOME:-${HOME:-}/.cache}/subc"
+  key="$(printf '%s' "$resolved" | cksum | { read -r key _; printf '%s' "$key"; })" || return 1
+  [[ -n "$key" ]] || return 1
+  printf '%s/opencode-standalone-%s' "$dir" "$key"
+}
+
 # Whether the opencode this launch will exec defines --standalone, asked
 # of the binary itself: 2.x answers --help by listing the flag. Help that
 # ran and lists no flag means OpenCode 1.x, which has no shared service to
-# stay off of, so the launch stays bare. A probe that could not ask the
-# binary at all is kept apart from both: the launch still stays bare - a
-# flag the binary's parse may not define is the reported 1.x failure -
+# stay off of, so the launch stays bare. The answer is cached per binary
+# identity so a warm launch does not start opencode twice; a changed
+# binary gets a fresh probe. A probe that could not ask the binary at all
+# is kept apart from both and never cached: the launch still stays bare -
+# a flag the binary's parse may not define is the reported 1.x failure -
 # but not silently, because a bare launch on a usable 2.x binary would
 # land on its shared service, the exact launch this script exists to
 # prevent; the degraded launch says so on stderr. stdin comes from
@@ -68,13 +94,44 @@ is_subcommand() {
 # text is captured whole rather than piped into an early-exiting reader
 # because this script runs with pipefail.
 standalone_supported() {
-  local help status=0
+  local resolved identity cache_file= cached_identity= cached_decision=
+  local help status=0 decision=bare tmp
+  resolved="$(command -v opencode 2>/dev/null || true)"
+  [[ -n "$resolved" ]] || resolved="opencode"
+  identity="$(binary_identity "$resolved")"
+  if [[ -n "$identity" ]]; then
+    cache_file="$(capability_cache_file "$resolved" || true)"
+    if [[ -n "$cache_file" && -f "$cache_file" ]]; then
+      { IFS= read -r cached_identity; IFS= read -r cached_decision; } < "$cache_file" || true
+      if [[ "$cached_identity" == "$identity" ]]; then
+        [[ "$cached_decision" == "standalone" ]] && return 0
+        [[ "$cached_decision" == "bare" ]] && return 1
+      fi
+    fi
+  fi
+
   help="$(opencode --help </dev/null 2>&1)" || status=$?
   if [[ $status -ne 0 ]]; then
     echo "subc: could not ask opencode about --standalone (its --help failed); launching without it" >&2
     return 1
   fi
-  [[ "$help" == *--standalone* ]]
+  if [[ "$help" == *--standalone* ]]; then
+    decision=standalone
+  fi
+
+  if [[ -n "$identity" && -n "$cache_file" ]]; then
+    if mkdir -p "$(dirname "$cache_file")" 2>/dev/null; then
+      tmp="${cache_file}.tmp.$$"
+      if printf '%s\n%s\n' "$identity" "$decision" > "$tmp" 2>/dev/null &&
+        mv -f "$tmp" "$cache_file" 2>/dev/null; then
+        :
+      else
+        rm -f "$tmp" 2>/dev/null || true
+      fi
+    fi
+  fi
+
+  [[ "$decision" == "standalone" ]]
 }
 
 argv=("$@")
