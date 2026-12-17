@@ -3,7 +3,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { agentById } from '../agent-data.js';
 import { resolveInputs } from '../agent-launch.js';
-import { modelSupportsVision } from '../model-capabilities.js';
+import {
+  catalogEntriesFromMetadata,
+  modelSupportsVision,
+} from '../model-capabilities.js';
 import {
   defaults,
   modelIds,
@@ -28,6 +31,30 @@ const owned = (command) => {
   );
 };
 const providerName = 'Subconscious Gateway';
+const isPositiveInteger = (value) =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+const isPrice = (value) =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0;
+
+function piModelCost(cost) {
+  if (!cost || typeof cost !== 'object' || Array.isArray(cost)) return null;
+  if (![cost.input, cost.output, cost.cache_read].every(isPrice)) return null;
+  return {
+    input: cost.input,
+    output: cost.output,
+    cacheRead: cost.cache_read,
+    cacheWrite: 0,
+  };
+}
+
+function piModelInput(entry, id) {
+  const input = entry?.modalities?.input;
+  const supported = Array.isArray(input)
+    ? input.filter((item) => item === 'text' || item === 'image')
+    : [];
+  if (supported.length) return supported;
+  return modelSupportsVision(id) ? ['text', 'image'] : undefined;
+}
 const exists = async (file) => {
   try {
     await fs.access(file);
@@ -281,29 +308,76 @@ export async function windowsSetup(
       path.join(dir, 'subconscious-windows.json'),
     ];
     if (installing) {
+      const inputDefault = (name) =>
+        String(
+          agent.inputs.find((entry) => entry.name === name)?.default ?? '',
+        );
+      const contextOption = options['--context-window'];
+      const maxTokensOption = options['--max-tokens'];
+      const envContext = value(env, 'PI_CONTEXT_WINDOW');
+      const envMaxTokens = value(env, 'PI_MAX_TOKENS');
       const context = positiveInteger(
-        options['--context-window'] || value(env, 'PI_CONTEXT_WINDOW'),
+        contextOption || envContext,
         'context-window',
       );
       const maxTokens = positiveInteger(
-        options['--max-tokens'] || value(env, 'PI_MAX_TOKENS'),
+        maxTokensOption || envMaxTokens,
         'max-tokens',
+      );
+      const contextOverride =
+        Boolean(contextOption) ||
+        (Boolean(envContext) &&
+          envContext !== inputDefault('PI_CONTEXT_WINDOW'));
+      const maxTokensOverride =
+        Boolean(maxTokensOption) ||
+        (Boolean(envMaxTokens) &&
+          envMaxTokens !== inputDefault('PI_MAX_TOKENS'));
+      const metadataById = new Map(
+        catalogEntriesFromMetadata(env.SUBC_MODEL_METADATA)
+          .filter(
+            (entry) =>
+              entry &&
+              typeof entry === 'object' &&
+              !Array.isArray(entry) &&
+              typeof entry.id === 'string',
+          )
+          .map((entry) => [entry.id, entry]),
       );
       providers.subconscious = {
         baseUrl: `${gatewayUrl}/v1`,
         api: 'openai-completions',
         apiKey,
         headers: { 'x-subconscious-client': 'pi' },
-        models: modelIds(env).map((id) => ({
-          id,
-          contextWindow: context,
-          maxTokens,
-          compat: {
-            sendSessionAffinityHeaders: true,
-            sessionAffinityFormat: 'openai-nosession',
-          },
-          ...(modelSupportsVision(id) ? { input: ['text', 'image'] } : {}),
-        })),
+        models: modelIds(env).map((id) => {
+          const entry = metadataById.get(id) ?? {};
+          const metadataContext = entry.limits?.context_length;
+          const metadataMaxTokens = entry.limits?.max_output_tokens;
+          const contextWindow =
+            !contextOverride && isPositiveInteger(metadataContext)
+              ? metadataContext
+              : context;
+          const modelMaxTokens =
+            !maxTokensOverride && isPositiveInteger(metadataMaxTokens)
+              ? metadataMaxTokens
+              : maxTokens;
+          const cost = piModelCost(entry.cost);
+          const reasoning =
+            entry.capabilities?.reasoning?.supported === true ||
+            entry.reasoning === true;
+          const input = piModelInput(entry, id);
+          return {
+            id,
+            contextWindow,
+            maxTokens: modelMaxTokens,
+            compat: {
+              sendSessionAffinityHeaders: true,
+              sessionAffinityFormat: 'openai-nosession',
+            },
+            ...(reasoning ? { reasoning: true } : {}),
+            ...(cost ? { cost } : {}),
+            ...(input ? { input } : {}),
+          };
+        }),
       };
       await fs.mkdir(path.dirname(imageWindow), { recursive: true });
       await fs.rm(imageWindow, { recursive: true, force: true });

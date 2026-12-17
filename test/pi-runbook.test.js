@@ -158,6 +158,73 @@ test('Pi install over an old install removes the compaction files and keeps the 
   assert.deepEqual(Object.keys(providers).sort(), ['other', 'subconscious']);
 });
 
+test('Pi install writes per-model cost, limits, reasoning and input from catalog metadata', async () => {
+  const dir = path.join(testDir, 'pi-metadata');
+  const models = ['subconscious/one', 'subconscious/two'];
+  const metadata = [
+    {
+      id: models[0],
+      limits: { context_length: 1000000, max_output_tokens: 128000 },
+      modalities: { input: ['text', 'image'] },
+      capabilities: { reasoning: { supported: true } },
+      cost: { input: 0.27, output: 0.9, cache_read: 0.027 },
+    },
+    {
+      id: models[1],
+      limits: { context_length: 5000000, max_output_tokens: 384000 },
+      modalities: { input: ['text'] },
+      capabilities: { reasoning: { supported: true } },
+    },
+  ];
+  const result = runSync(
+    setupCommand('pi', ['install'], {
+      ...process.env,
+      PI_CODING_AGENT_DIR: dir,
+      GATEWAY_URL: 'https://gateway.example',
+      API_KEY: 'sk-test',
+      MODEL: models[0],
+      SUBCONSCIOUS_MODELS: models.join('\n'),
+      SUBC_MODEL_METADATA: JSON.stringify(metadata),
+    }),
+  );
+  assert.equal(result.status, 0, result.stderr);
+  const { providers } = JSON.parse(
+    await fs.readFile(path.join(dir, 'models.json'), 'utf8'),
+  );
+  assert.deepEqual(
+    providers.subconscious.models.map((model) => ({
+      id: model.id,
+      contextWindow: model.contextWindow,
+      maxTokens: model.maxTokens,
+      reasoning: model.reasoning,
+      input: model.input,
+      cost: model.cost,
+    })),
+    [
+      {
+        id: models[0],
+        contextWindow: 1000000,
+        maxTokens: 128000,
+        reasoning: true,
+        input: ['text', 'image'],
+        cost: { input: 0.27, output: 0.9, cacheRead: 0.027, cacheWrite: 0 },
+      },
+      {
+        id: models[1],
+        contextWindow: 5000000,
+        maxTokens: 384000,
+        reasoning: true,
+        input: ['text'],
+        cost: undefined,
+      },
+    ],
+  );
+  assert.deepEqual(providers.subconscious.models[0].compat, {
+    sendSessionAffinityHeaders: true,
+    sessionAffinityFormat: 'openai-nosession',
+  });
+});
+
 test('Pi uninstall removes an old install and keeps the user', async () => {
   const dir = path.join(testDir, 'pi-uninstall');
   await writeOldPiInstall(dir);

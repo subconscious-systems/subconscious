@@ -52,8 +52,10 @@ IMAGE_WINDOW_SRC="${SCRIPT_DIR}/../image-window"
 COMMAND="install"
 GATEWAY_URL="${GATEWAY_URL:-}"
 API_KEY="${PI_API_KEY:-${API_KEY:-}}"
-CONTEXT_WINDOW="${PI_CONTEXT_WINDOW:-}"
-MAX_TOKENS="${PI_MAX_TOKENS:-}"
+CONTEXT_WINDOW="${PI_CONTEXT_WINDOW:-5000000}"
+MAX_TOKENS="${PI_MAX_TOKENS:-65536}"
+CONTEXT_WINDOW_FLAG=""
+MAX_TOKENS_FLAG=""
 
 usage() {
   cat <<'EOF'
@@ -86,10 +88,12 @@ while [[ $# -gt 0 ]]; do
       ;;
     --context-window)
       CONTEXT_WINDOW="${2:-}"
+      CONTEXT_WINDOW_FLAG=1
       shift 2
       ;;
     --max-tokens)
       MAX_TOKENS="${2:-}"
+      MAX_TOKENS_FLAG=1
       shift 2
       ;;
     -h|--help|help)
@@ -103,20 +107,6 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
-
-MODEL_ENTRIES_JSON=""
-while IFS= read -r model_id; do
-  vision_fields=""
-  if subc_model_supports_vision "$model_id"; then
-    vision_fields=',"input":["text","image"]'
-  fi
-  model_json="{\"id\":\"${model_id}\",\"contextWindow\":${CONTEXT_WINDOW},\"maxTokens\":${MAX_TOKENS},\"compat\":{\"sendSessionAffinityHeaders\":true,\"sessionAffinityFormat\":\"openai-nosession\"}${vision_fields}}"
-  if [[ -n "$MODEL_ENTRIES_JSON" ]]; then
-    MODEL_ENTRIES_JSON="${MODEL_ENTRIES_JSON},${model_json}"
-  else
-    MODEL_ENTRIES_JSON="$model_json"
-  fi
-done <<< "${SUBC_MODEL_IDS:-}"
 
 PI_DIR="${PI_CODING_AGENT_DIR:-${HOME}/.pi/agent}"
 MODELS_JSON="${PI_DIR}/models.json"
@@ -143,17 +133,73 @@ require_cmds() {
   fi
 }
 
+build_models_json() {
+  local metadata_json ids_json vision_json
+  metadata_json="$(printf '%s' "${SUBC_MODEL_METADATA:-[]}" | jq -c 'if type == "array" then . else [] end' 2>/dev/null)" || metadata_json='[]'
+  ids_json="$(printf '%s\n' "${SUBC_MODEL_IDS:-}" | jq -R -s 'split("\n") | map(select(length > 0))')" || return 1
+  vision_json="$(printf '%s\n' "${SUBC_VISION_MODELS:-}" | jq -R -s 'split("\n") | map(select(length > 0))')" || return 1
+  local context_override=false max_tokens_override=false
+  if [[ -n "$CONTEXT_WINDOW_FLAG" || ( -n "${PI_CONTEXT_WINDOW:-}" && "${PI_CONTEXT_WINDOW}" != "5000000" ) ]]; then
+    context_override=true
+  fi
+  if [[ -n "$MAX_TOKENS_FLAG" || ( -n "${PI_MAX_TOKENS:-}" && "${PI_MAX_TOKENS}" != "65536" ) ]]; then
+    max_tokens_override=true
+  fi
+  jq -nc \
+    --argjson metadata "$metadata_json" \
+    --argjson ids "$ids_json" \
+    --argjson vision "$vision_json" \
+    --argjson fallbackContext "$CONTEXT_WINDOW" \
+    --argjson fallbackMaxTokens "$MAX_TOKENS" \
+    --argjson contextOverride "$context_override" \
+    --argjson maxTokensOverride "$max_tokens_override" \
+    '
+    ($metadata
+      | map(select(type == "object" and (.id | type) == "string"))
+      | map({key: .id, value: .})
+      | from_entries) as $byId
+    | [ $ids[] as $id
+        | ($byId[$id] // {}) as $e
+        | ($e.limits? // {}) as $limits
+        | ($e.modalities? // {}) as $modalities
+        | ($e.capabilities? // {}) as $capabilities
+        | ($capabilities.reasoning? // {}) as $reasoningInfo
+        | (if $contextOverride then $fallbackContext
+           elif ($limits.context_length | type) == "number" and $limits.context_length > 0 then $limits.context_length
+           else $fallbackContext end) as $context
+        | (if $maxTokensOverride then $fallbackMaxTokens
+           elif ($limits.max_output_tokens | type) == "number" and $limits.max_output_tokens > 0 then $limits.max_output_tokens
+           else $fallbackMaxTokens end) as $maxTokens
+        | (($modalities.input? // []) | if type == "array" then map(select(. == "text" or . == "image")) else [] end) as $metaInput
+        | (if ($metaInput | length) > 0 then $metaInput
+           elif ($vision | index($id)) != null then ["text", "image"]
+           else null end) as $input
+        | ($reasoningInfo.supported? == true or $e.reasoning? == true) as $reasoning
+        | ($e.cost? // null) as $cost
+        | (if ($cost | type) == "object"
+              and ($cost.input | type) == "number"
+              and ($cost.output | type) == "number"
+              and ($cost.cache_read | type) == "number"
+           then {input: $cost.input, output: $cost.output, cacheRead: $cost.cache_read, cacheWrite: 0}
+           else null end) as $piCost
+        | ({id: $id, contextWindow: $context, maxTokens: $maxTokens,
+            compat: {sendSessionAffinityHeaders: true, sessionAffinityFormat: "openai-nosession"}}
+           + (if $reasoning then {reasoning: true} else {} end)
+           + (if $piCost != null then {cost: $piCost} else {} end)
+           + (if $input != null then {input: $input} else {} end))
+      ]
+    '
+}
+
 write_config() {
   mkdir -p "$PI_DIR"
   local base_url="${GATEWAY_URL%/}/v1"
   # Built with jq --arg, not a heredoc: the key and the URL are user-supplied and
   # a quote or backslash in either produced a models.json jq then rejected, or
-  # one it accepted with an extra field. MODEL_ENTRIES_JSON is a bare
-  # comma-joined list, so the array brackets go on here.
-  local models_json='[]'
-  if [[ -n "$MODEL_ENTRIES_JSON" ]]; then
-    models_json="[${MODEL_ENTRIES_JSON}]"
-  fi
+  # one it accepted with an extra field. build_models_json also turns the
+  # catalog metadata into Pi's per-model cost, limits, reasoning and input.
+  local models_json
+  models_json="$(build_models_json)" || return 1
   local provider
   provider=$(jq -n \
     --arg baseUrl "$base_url" \

@@ -76,6 +76,7 @@ export async function runWindowsAgent(agent, argv, dependencies) {
     catalogProfile,
     key,
     extracted.model,
+    agent.id,
   );
   const model = selectLaunchModel(
     extracted.model,
@@ -122,6 +123,7 @@ export async function runWindowsAgent(agent, argv, dependencies) {
       catalogProfile,
       agent,
       catalog.models,
+      catalog.entries,
     ),
     {
       PATH: windowsPath(
