@@ -43,6 +43,22 @@ function abortError(message) {
   return error;
 }
 
+/**
+ * The request never got a usable answer from the gateway: a connection
+ * failure or a timeout. Repeating the same request without a key would
+ * only pay a second timeout, so callers skip the public retry.
+ */
+function unreachableCatalogError(message, cause) {
+  const error = new Error(message);
+  error.code = 'MODEL_DISCOVERY_UNREACHABLE';
+  if (cause !== undefined) error.cause = cause;
+  return error;
+}
+
+function isUnreachableCatalogError(error) {
+  return error?.code === 'MODEL_DISCOVERY_UNREACHABLE';
+}
+
 export function normalizeModelIds(modelIds = [], selectedModel) {
   const models = [];
   const seen = new Set();
@@ -139,12 +155,26 @@ async function fetchModelsPayload({
       controller.signal.addEventListener('abort', fail, { once: true });
     });
     const discover = async () => {
-      const response = await fetchImpl(endpoint, {
-        method: 'GET',
-        headers,
-        cache: 'no-store',
-        signal: controller.signal,
-      });
+      let response;
+      try {
+        response = await fetchImpl(endpoint, {
+          method: 'GET',
+          headers,
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+      } catch (error) {
+        if (signal?.aborted) throw abortError('Model discovery was cancelled');
+        if (controller.signal.aborted) {
+          throw unreachableCatalogError(
+            `Model discovery timed out after ${timeoutMs}ms`,
+          );
+        }
+        throw unreachableCatalogError(
+          error?.message || 'Model discovery request failed',
+          error,
+        );
+      }
 
       if (!response.ok) {
         throw new Error(`Model discovery returned HTTP ${response.status}`);
@@ -161,7 +191,9 @@ async function fetchModelsPayload({
   } catch (error) {
     if (signal?.aborted) throw abortError('Model discovery was cancelled');
     if (controller.signal.aborted) {
-      throw new Error(`Model discovery timed out after ${timeoutMs}ms`);
+      throw unreachableCatalogError(
+        `Model discovery timed out after ${timeoutMs}ms`,
+      );
     }
     throw error;
   } finally {
@@ -295,6 +327,9 @@ export async function resolveModelCatalog({
         : liveCatalog(discovered.models, selectedModel, 'public');
     } catch (error) {
       if (isAbortError(error) || signal?.aborted) throw error;
+      if (isUnreachableCatalogError(error)) {
+        return packagedCatalog(selectedModel, fallbackModels, error);
+      }
       catalogError = error;
     }
 
