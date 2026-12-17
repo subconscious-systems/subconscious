@@ -53,7 +53,7 @@ import {
 import { sessionsCommand } from './sessions.js';
 import { printT3Help, t3Command } from './t3.js';
 import { runTui } from './tui.js';
-import { showUpdateNotice } from './update-check.js';
+import { fetchLatestVersion, showUpdateNotice } from './update-check.js';
 import { upgradeCommand } from './upgrade.js';
 import { printUsageHelp, usageCommand } from './usage.js';
 
@@ -433,14 +433,25 @@ async function main() {
     process.env.TERM !== 'dumb';
 
   // Headless runs are scripted: no npm request and no update prompt.
-  const headlessAgent = resolveAgent(command);
+  const commandAgent = resolveAgent(command);
   const headless = Boolean(
-    headlessAgent && isHeadlessRequest(headlessAgent, args.slice(1)),
+    commandAgent && isHeadlessRequest(commandAgent, args.slice(1)),
   );
+  let agentLaunch = false;
+  if (commandAgent && !headless && !isAgentHelpRequest(args.slice(1))) {
+    try {
+      agentLaunch =
+        parseAgentAction(commandAgent, args.slice(1)).action === 'launch';
+    } catch {
+      agentLaunch = false;
+    }
+  }
 
   // Explicit commands can wait on npm. The TUI opens immediately and prompts
-  // only after a newer version is found.
-  if (!launchTui && !headless) {
+  // only after a newer version is found, and an agent launch keeps the update
+  // check off the critical path: its registry request starts with launch
+  // preparation and never delays or prompts ahead of the agent.
+  if (!launchTui && !headless && !agentLaunch) {
     const update = await showUpdateNotice();
     if (update?.action === 'updated' || update?.action === 'cancel') return;
   }
@@ -627,17 +638,29 @@ async function main() {
     return;
   }
 
-  const agent = resolveAgent(command);
+  const agent = commandAgent;
   if (agent) {
-    const agentArgs = args.slice(1);
-    const profile = await loadProfile(profileName);
-    if (!isAgentHelpRequest(agentArgs)) {
-      const action = parseAgentAction(agent, agentArgs);
-      if (action.action !== 'status' && action.action !== 'uninstall') {
-        requireNamedProfile(profile);
-      }
+    const updateController = new AbortController();
+    if (agentLaunch) {
+      // Fetch in the background: a slow or stalled registry must not delay
+      // the launch, and the request is abandoned when the launch returns.
+      void fetchLatestVersion({ signal: updateController.signal }).catch(
+        () => null,
+      );
     }
-    await runAgent(agent, agentArgs, { profile });
+    try {
+      const agentArgs = args.slice(1);
+      const profile = await loadProfile(profileName);
+      if (!isAgentHelpRequest(agentArgs)) {
+        const action = parseAgentAction(agent, agentArgs);
+        if (action.action !== 'status' && action.action !== 'uninstall') {
+          requireNamedProfile(profile);
+        }
+      }
+      await runAgent(agent, agentArgs, { profile });
+    } finally {
+      if (agentLaunch) updateController.abort();
+    }
     return;
   }
 
