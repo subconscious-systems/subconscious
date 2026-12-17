@@ -676,12 +676,13 @@ test('a fresh configuration defaults to DeepSeek V4.1 Flash 1214 Marathon', asyn
   }
 });
 
-test('the packaged list leads with the new default and keeps every model selectable', () => {
+test('the packaged list leads with the served default and excludes retired GLM 5.3', () => {
   const packaged = profiles.SUPPORTED_MODELS;
   assert.equal(packaged[0], 'subconscious/deepseek-v4.1-flash-1214-marathon');
+  assert.equal(packaged[0], DEFAULTS.model);
+  assert.equal(packaged.includes('subconscious/glm-5.3-marathon'), false);
   for (const model of [
     'subconscious/deepseek-v4.1-flash-1017',
-    'subconscious/glm-5.3-marathon',
     'subconscious/deepseek-v4-flash-marathon',
     'subconscious/deepseek-v4.1-flash-marathon',
   ]) {
