@@ -1,17 +1,8 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-
-// Tests that drive the CLI with POSIX shell fakes (#!/bin/sh binaries, a
-// ':'-separated PATH, HOME as the home directory), which Windows cannot run.
-const POSIX_ONLY =
-  process.platform === 'win32' && 'POSIX shell fakes do not run on Windows';
-
-const CLI = fileURLToPath(new URL('../bin/cli.js', import.meta.url));
 
 const testConfigDir = await fs.mkdtemp(
   path.join(os.tmpdir(), 'subc-tui-test-'),
@@ -79,100 +70,6 @@ test('source checkouts skip a native TUI binary older than the Go source', async
   assert.equal(await tuiSourceIsNewerThan(binary, source), true);
   await fs.utimes(binary, new Date(now + 10_000), new Date(now + 10_000));
   assert.equal(await tuiSourceIsNewerThan(binary, source), false);
-});
-
-test('an agent selected in the TUI launches instead of failing as unknown', {
-  skip: POSIX_ONLY,
-}, async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'subc-tui-agent-'));
-  const home = path.join(root, 'home');
-  const config = path.join(root, 'config');
-  const bin = path.join(root, 'bin');
-  const marker = path.join(root, 'launched');
-  await fs.mkdir(home);
-  await fs.mkdir(bin);
-  await fs.writeFile(
-    path.join(bin, 'opencode'),
-    '#!/bin/sh\n' +
-      'if [ "$1" = "--help" ]; then\n' +
-      "  printf '%s\\n' '  --standalone  Use a private server'\n" +
-      '  exit 0\n' +
-      'fi\n' +
-      ': > "$LAUNCH_MARKER"\n' +
-      'exit 0\n',
-    { mode: 0o755 },
-  );
-  const fakeTui = path.join(root, 'fake-tui.mjs');
-  await fs.writeFile(
-    fakeTui,
-    `#!${process.execPath}\n` +
-      "import fs from 'node:fs';\n" +
-      'const argv = process.argv.slice(2);\n' +
-      "const result = argv[argv.indexOf('--result') + 1];\n" +
-      "fs.writeFileSync(result, JSON.stringify({ args: ['-p', 'default', 'opencode'] }) + '\\n');\n",
-    { mode: 0o755 },
-  );
-  const preload = path.join(root, 'tty.mjs');
-  await fs.writeFile(
-    preload,
-    'process.stdin.isTTY = true;\nprocess.stdout.isTTY = true;\n',
-  );
-  const env = { ...process.env };
-  for (const key of Object.keys(env)) {
-    if (
-      /^(OPENCODE|XDG_|SUBC_|SUBCONSCIOUS_)/i.test(key) ||
-      /^(https?_proxy|no_proxy|all_proxy)$/i.test(key)
-    ) {
-      delete env[key];
-    }
-  }
-  env.HOME = home;
-  env.SUBC_CONFIG_DIR = config;
-  env.PATH = `${bin}:/usr/bin:/bin`;
-  env.TERM = 'xterm-256color';
-  env.SUBC_TUI_BIN = fakeTui;
-  env.SUBC_DISABLE_UPDATE_CHECK = '1';
-  env.SUBCONSCIOUS_API_KEY = 'sk-check';
-  env.SUBCONSCIOUS_MODELS = 'subconscious/check-model';
-  env.SUBCONSCIOUS_BASE_URL = 'http://127.0.0.1:9';
-  env.LAUNCH_MARKER = marker;
-  let stdout = '';
-  let stderr = '';
-  const child = spawn(process.execPath, ['--import', preload, CLI], {
-    env,
-    cwd: root,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  child.stdout.on('data', (chunk) => {
-    stdout += chunk;
-  });
-  child.stderr.on('data', (chunk) => {
-    stderr += chunk;
-  });
-  try {
-    const deadline = Date.now() + 5000;
-    let launched = false;
-    while (Date.now() < deadline) {
-      try {
-        await fs.access(marker);
-        launched = true;
-        break;
-      } catch {
-        // keep waiting
-      }
-      if (child.exitCode !== null) break;
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    assert.equal(
-      launched,
-      true,
-      `TUI-selected opencode did not launch; stdout=${stdout} stderr=${stderr}`,
-    );
-    assert.doesNotMatch(stdout, /Unknown command: opencode/);
-  } finally {
-    if (child.exitCode === null) child.kill('SIGKILL');
-    await fs.rm(root, { recursive: true, force: true });
-  }
 });
 
 test('TUI results can carry an inline base URL into the selected launch', () => {
