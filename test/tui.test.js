@@ -6,6 +6,11 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+// Tests that drive the CLI with POSIX shell fakes (#!/bin/sh binaries, a
+// ':'-separated PATH, HOME as the home directory), which Windows cannot run.
+const POSIX_ONLY =
+  process.platform === 'win32' && 'POSIX shell fakes do not run on Windows';
+
 const CLI = fileURLToPath(new URL('../bin/cli.js', import.meta.url));
 
 const testConfigDir = await fs.mkdtemp(
@@ -76,7 +81,9 @@ test('source checkouts skip a native TUI binary older than the Go source', async
   assert.equal(await tuiSourceIsNewerThan(binary, source), false);
 });
 
-test('an agent selected in the TUI launches instead of failing as unknown', async () => {
+test('an agent selected in the TUI launches instead of failing as unknown', {
+  skip: POSIX_ONLY,
+}, async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'subc-tui-agent-'));
   const home = path.join(root, 'home');
   const config = path.join(root, 'config');

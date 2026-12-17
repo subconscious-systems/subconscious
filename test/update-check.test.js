@@ -18,6 +18,11 @@ import {
   withBackgroundUpdateCheck,
 } from '../bin/update-check.js';
 
+// Tests that drive the CLI with POSIX shell fakes (#!/bin/sh binaries, a
+// ':'-separated PATH, HOME as the home directory), which Windows cannot run.
+const POSIX_ONLY =
+  process.platform === 'win32' && 'POSIX shell fakes do not run on Windows';
+
 process.env.NO_COLOR = '1';
 
 const CLI = fileURLToPath(new URL('../bin/cli.js', import.meta.url));
@@ -300,7 +305,9 @@ test('withBackgroundUpdateCheck stays quiet when current, and makes no request w
   assert.equal(requests, 0);
 });
 
-test('an agent launch makes no update request when the update check is disabled', async () => {
+test('an agent launch makes no update request when the update check is disabled', {
+  skip: POSIX_ONLY,
+}, async () => {
   const root = await fs.mkdtemp(
     path.join(os.tmpdir(), 'subc-update-disabled-'),
   );
@@ -383,7 +390,9 @@ test('an agent launch makes no update request when the update check is disabled'
   }
 });
 
-test('an agent launch does not wait on the npm update check', async () => {
+test('an agent launch does not wait on the npm update check', {
+  skip: POSIX_ONLY,
+}, async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'subc-update-launch-'));
   const home = path.join(root, 'home');
   const bin = path.join(root, 'bin');

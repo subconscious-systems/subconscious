@@ -10,6 +10,11 @@ import { AGENTS, agentById, installAdvice } from '../bin/agent-data.js';
 import { candidateBinDirs, locateAgent } from '../bin/agent-install.js';
 import { loadHarnessManifest } from '../bin/harness-manifest.js';
 
+// Tests that drive the CLI with POSIX shell fakes (#!/bin/sh binaries, a
+// ':'-separated PATH, HOME as the home directory), which Windows cannot run.
+const POSIX_ONLY =
+  process.platform === 'win32' && 'POSIX shell fakes do not run on Windows';
+
 const CLI = fileURLToPath(new URL('../bin/cli.js', import.meta.url));
 const PIPE_TO_SHELL =
   /\|\s*(?:ba|z)?sh\b|\|\s*iex\b|\birm\s+http|\bInvoke-Expression\b/i;
@@ -137,7 +142,9 @@ test('Windows: a missing agent prints how to install it and exits 127', async ()
   assert.match(text, /Official install page: https:\/\/www\.deepseek\.com/);
 });
 
-test('candidateBinDirs does not ask npm for its global prefix', async () => {
+test('candidateBinDirs does not ask npm for its global prefix', {
+  skip: POSIX_ONLY,
+}, async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'subc-bin-dirs-'));
   const bin = path.join(dir, 'bin');
   const home = path.join(dir, 'home');
@@ -164,7 +171,9 @@ test('candidateBinDirs does not ask npm for its global prefix', async () => {
   }
 });
 
-test('locateAgent finds a binary on PATH without npm and falls back to the npm prefix', async () => {
+test('locateAgent finds a binary on PATH without npm and falls back to the npm prefix', {
+  skip: POSIX_ONLY,
+}, async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'subc-locate-agent-'));
   const bin = path.join(dir, 'bin');
   const onPath = path.join(dir, 'on-path');
