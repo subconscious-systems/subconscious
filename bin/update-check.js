@@ -362,6 +362,46 @@ export async function installLatest(options = {}) {
   });
 }
 
+/**
+ * Run an agent launch without waiting on npm. The registry request runs
+ * alongside the session; a newer version it found is announced once the
+ * launch returns, and a request still pending then is abandoned. Returns
+ * whatever the launch returns.
+ */
+export async function withBackgroundUpdateCheck(launch, options = {}) {
+  const disabled =
+    options.disabled ?? process.env.SUBC_DISABLE_UPDATE_CHECK?.trim() === '1';
+  if (disabled) return launch();
+
+  const controller = new AbortController();
+  let latestVersion = null;
+  fetchLatestVersion({
+    fetchImpl: options.fetchImpl,
+    signal: controller.signal,
+  }).then(
+    (version) => {
+      latestVersion = version;
+    },
+    () => {},
+  );
+
+  let result;
+  try {
+    result = await launch();
+  } finally {
+    controller.abort();
+  }
+  if (latestVersion) {
+    await showUpdateNotice({
+      currentVersion: options.currentVersion,
+      latestVersion,
+      interactive: false,
+      write: options.write,
+    });
+  }
+  return result;
+}
+
 export async function showUpdateNotice(options = {}) {
   const disabled =
     options.disabled ?? process.env.SUBC_DISABLE_UPDATE_CHECK?.trim() === '1';

@@ -53,7 +53,7 @@ import {
 import { sessionsCommand } from './sessions.js';
 import { printT3Help, t3Command } from './t3.js';
 import { runTui } from './tui.js';
-import { fetchLatestVersion, showUpdateNotice } from './update-check.js';
+import { showUpdateNotice, withBackgroundUpdateCheck } from './update-check.js';
 import { upgradeCommand } from './upgrade.js';
 import { printUsageHelp, usageCommand } from './usage.js';
 
@@ -442,22 +442,6 @@ async function main() {
     process.stdout.isTTY === true &&
     process.env.TERM !== 'dumb';
 
-  // Headless runs are scripted: no npm request and no update prompt.
-  const commandAgent = resolveAgent(command);
-  const headless = Boolean(
-    commandAgent && isHeadlessRequest(commandAgent, args.slice(1)),
-  );
-  const agentLaunch = isAgentLaunchRequest(commandAgent, args.slice(1));
-
-  // Explicit commands can wait on npm. The TUI opens immediately and prompts
-  // only after a newer version is found, and an agent launch keeps the update
-  // check off the critical path: its registry request starts with launch
-  // preparation and never delays or prompts ahead of the agent.
-  if (!launchTui && !headless && !agentLaunch) {
-    const update = await showUpdateNotice();
-    if (update?.action === 'updated' || update?.action === 'cancel') return;
-  }
-
   if (launchTui) {
     let disableUpdateCheck = false;
     for (;;) {
@@ -480,6 +464,21 @@ async function main() {
       command = args[0];
       break;
     }
+  }
+
+  // What this run does is decided once, from the command it will execute:
+  // the TUI's selection when it opened, the command line otherwise.
+  const agent = resolveAgent(command);
+  const agentArgs = args.slice(1);
+  const headless = Boolean(agent && isHeadlessRequest(agent, agentArgs));
+  const agentLaunch = isAgentLaunchRequest(agent, agentArgs);
+
+  // Explicit commands can wait on npm. Headless runs are scripted: no npm
+  // request and no update prompt. The TUI offers its own update prompt, and
+  // an agent launch never waits on npm (see withBackgroundUpdateCheck).
+  if (!launchTui && !headless && !agentLaunch) {
+    const update = await showUpdateNotice();
+    if (update?.action === 'updated' || update?.action === 'cancel') return;
   }
 
   if (
@@ -640,24 +639,8 @@ async function main() {
     return;
   }
 
-  const agent = resolveAgent(command);
   if (agent) {
-    const agentArgs = args.slice(1);
-    const launchRequest = isAgentLaunchRequest(agent, agentArgs);
-    const updateController = new AbortController();
-    const updateCheckDisabled =
-      process.env.SUBC_DISABLE_UPDATE_CHECK?.trim() === '1';
-    // Start the registry request alongside launch preparation so a slow
-    // registry never delays the agent. A result that has already arrived
-    // before launch gets its notice; otherwise the request is abandoned when
-    // the launch returns.
-    const updateCheckPromise =
-      launchRequest && !updateCheckDisabled
-        ? fetchLatestVersion({ signal: updateController.signal }).catch(
-            () => null,
-          )
-        : null;
-    try {
+    const run = async () => {
       const profile = await loadProfile(profileName);
       if (!isAgentHelpRequest(agentArgs)) {
         const action = parseAgentAction(agent, agentArgs);
@@ -665,19 +648,10 @@ async function main() {
           requireNamedProfile(profile);
         }
       }
-      if (updateCheckPromise) {
-        const latestVersion = await Promise.race([
-          updateCheckPromise,
-          new Promise((resolve) => setImmediate(() => resolve(null))),
-        ]);
-        if (latestVersion) {
-          await showUpdateNotice({ latestVersion, interactive: false });
-        }
-      }
       await runAgent(agent, agentArgs, { profile });
-    } finally {
-      if (launchRequest) updateController.abort();
-    }
+    };
+    if (agentLaunch) await withBackgroundUpdateCheck(run);
+    else await run();
     return;
   }
 
