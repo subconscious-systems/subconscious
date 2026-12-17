@@ -41,6 +41,22 @@ subc_codex_version() {
     grep -oE '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?' | head -n 1 || true
 }
 
+# The launcher already probed this launch's codex for its minimum-version
+# warning and passes what it read as SUBC_CODEX_VERSION, so the runbook can
+# skip its own probe. The value is normalized through the same shape the
+# probe's own output goes through, and anything but a version falls back to
+# probing: the snapshot gate below must fail closed, never on a guess.
+subc_launch_codex_version() {
+  local passed
+  passed="$(printf '%s\n' "${SUBC_CODEX_VERSION:-}" |
+    grep -oE '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?' | head -n 1 || true)"
+  if [ -n "$passed" ]; then
+    printf '%s\n' "$passed"
+  else
+    subc_codex_version
+  fi
+}
+
 # An ambiguous policy disables snapshots. Drop only the template override to preserve the user's settings.
 if [[ "${SUBC_CODEX_SNAPSHOT_OFF:-}" == "1" ]]; then
   rewritten=()
@@ -72,7 +88,7 @@ if [[ "${SUBC_CODEX_SNAPSHOT_OFF:-}" == "1" ]]; then
   fi
 fi
 
-version="$(subc_codex_version)"
+version="$(subc_launch_codex_version)"
 
 if
   [ -z "$version" ] ||
@@ -86,7 +102,7 @@ fi
 
 # Internal snapshot-policy plumbing must not reach the Codex environment,
 # which its shell snapshots would persist.
-unset SUBC_CODEX_SNAPSHOT_OFF SUBC_CODEX_USER_EXCLUDES
+unset SUBC_CODEX_SNAPSHOT_OFF SUBC_CODEX_USER_EXCLUDES SUBC_CODEX_VERSION
 
 write_model_catalog() {
   local catalog_file="$1" model_id vision_fields index=0 multi_agent_json="null"

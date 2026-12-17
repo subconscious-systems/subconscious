@@ -18,8 +18,15 @@ import { compareVersions } from './update-check.js';
  * Common locations a freshly-installed coding-agent binary lands in but which
  * are often NOT on the current process's PATH (e.g. aider/claude install into
  * `~/.local/bin`; npm globals into the npm prefix bin). Best-effort, deduped.
+ *
+ * One launch asks for this list several times (binary lookup, the version
+ * probe's env, the launch env), and each miss starts a full npm CLI just to
+ * print its prefix. The answer depends only on the platform, the home
+ * directory, and PATH, so it is memoized per distinct key.
  */
-export function candidateBinDirs() {
+const candidateBinDirsCache = new Map();
+
+function computeCandidateBinDirs() {
   const home = os.homedir();
   const dirs = [];
 
@@ -53,6 +60,17 @@ export function candidateBinDirs() {
 
   // Dedupe, drop empties.
   return [...new Set(dirs.filter(Boolean))];
+}
+
+export function candidateBinDirs() {
+  const key = `${process.platform}\0${os.homedir()}\0${process.env.PATH ?? ''}`;
+  let dirs = candidateBinDirsCache.get(key);
+  if (!dirs) {
+    dirs = computeCandidateBinDirs();
+    candidateBinDirsCache.set(key, dirs);
+  }
+  // A copy per call: a caller filtering its result must not poison the cache.
+  return [...dirs];
 }
 
 /** The binary directory the agent's own installer uses, if it declares one. */
@@ -193,7 +211,12 @@ export function versionNeedsUpgrade(installed, minimum) {
   );
 }
 
-export function readClaudeVersion(bin, binDir, options = {}) {
+/**
+ * The agent's raw `--version` output, or null when it cannot be read. The
+ * raw text keeps details a parser would drop (a pre-release suffix), so one
+ * probe can serve several readers.
+ */
+export function readAgentVersionText(bin, binDir, options = {}) {
   const execFile = options.execFileSync || execFileSync;
   try {
     const stdout = execFile(bin, ['--version'], {
@@ -209,24 +232,36 @@ export function readClaudeVersion(bin, binDir, options = {}) {
       },
       timeout: options.timeoutMs ?? 3000,
     });
-    return parseClaudeVersion(
-      typeof stdout === 'string' ? stdout : stdout?.toString?.(),
-    );
+    if (typeof stdout === 'string') return stdout;
+    return stdout?.toString?.() ?? null;
   } catch {
     return null;
   }
 }
 
-/** Warn, without blocking, when the agent is older than its minimum version. */
+export function readClaudeVersion(bin, binDir, options = {}) {
+  return parseClaudeVersion(readAgentVersionText(bin, binDir, options));
+}
+
+/** Warn, without blocking, when the agent is older than its minimum version.
+ * Returns the raw `--version` output, or null when it could not be read, so
+ * a caller that already has a use for the probe's answer need not run it
+ * again; pass the same text back in as `versionText`.
+ */
 export async function ensureMinimumVersion(
   agent,
   binDir,
-  { mayPrompt = true } = {},
+  { mayPrompt = true, versionText, execFileSync: execFile } = {},
 ) {
   const minimum = agent.install.minimum_version;
-  if (!minimum) return;
-  const version = readClaudeVersion(agentBinary(agent), binDir);
-  if (!versionNeedsUpgrade(version, minimum)) return;
+  if (!minimum) return versionText ?? null;
+  const raw =
+    versionText ??
+    readAgentVersionText(agentBinary(agent), binDir, {
+      execFileSync: execFile,
+    });
+  const version = parseClaudeVersion(raw);
+  if (!versionNeedsUpgrade(version, minimum)) return raw;
 
   console.error(
     `\n  Minimum supported ${agent.name} version is ${minimum}. Your version is ${version}. Upgrade to get the best experience.\n`,
@@ -241,4 +276,5 @@ export async function ensureMinimumVersion(
     await waitForEnter(`  ${c.dim}Press Enter to continue.${c.reset} `);
     console.error('');
   }
+  return raw;
 }

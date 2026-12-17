@@ -28,6 +28,7 @@ import {
 import {
   codexExcludeNames,
   extraExcludeNames,
+  parseCodexVersion,
   SNAPSHOT_EXCLUDE_OURS,
 } from './codex-env-policy.js';
 import { c } from './colors.js';
@@ -329,6 +330,12 @@ export const RUNBOOK_ENV_DESCRIPTION = Object.freeze({
       description:
         "Codex only: set when the user's own shell_environment_policy could not be read with certainty, so the codex runbook drops subc's exclude override and turns shell snapshots off.",
     },
+    {
+      name: 'SUBC_CODEX_VERSION',
+      value: 'probed version or unset',
+      description:
+        'Codex only: the version the launcher read from the codex binary this launch, so the runbook can gate shell snapshots without probing again. Unset means the runbook probes itself; either way the value never reaches the Codex process.',
+    },
   ],
   per_harness: { 'claude-code': CLAUDE_PICKER_ENV_DESCRIPTION },
 });
@@ -374,6 +381,7 @@ export function runbookEnv(
   // Recompute internal policy values even when the parent process inherited them.
   delete env.SUBC_CODEX_USER_EXCLUDES;
   delete env.SUBC_CODEX_SNAPSHOT_OFF;
+  delete env.SUBC_CODEX_VERSION;
   if (agent.id === CODEX) {
     const user = codexExcludeNames(env, env.HOME);
     if (user.status === 'unparsable') env.SUBC_CODEX_SNAPSHOT_OFF = '1';
@@ -595,7 +603,11 @@ async function launchAgent(agent, argv, profile, headless) {
   if (!apiKey) return 1;
 
   const binDir = await ensureInstalled(agent);
-  await ensureMinimumVersion(agent, binDir, { mayPrompt: !headless });
+  // One probe feeds both the minimum-version warning and, for codex, the
+  // runbook's snapshot gate, so the version is never read twice per launch.
+  const versionText = await ensureMinimumVersion(agent, binDir, {
+    mayPrompt: !headless,
+  });
   const catalog = await resolvedModelsForLaunch(
     profile,
     apiKey,
@@ -621,6 +633,14 @@ async function launchAgent(agent, argv, profile, headless) {
     catalog.defaultModels,
     catalog.entries,
   );
+  // The runbook re-probes `codex --version` only when this is absent. The
+  // value came from the same binary the launch's augmented PATH execs, and it
+  // keeps a pre-release suffix, which the snapshot gate sorts before the
+  // release it builds toward.
+  if (agent.id === CODEX) {
+    const probed = parseCodexVersion(versionText ?? '');
+    if (probed) env.SUBC_CODEX_VERSION = probed;
+  }
   // The headless endpoint is the one endpoint for every harness, Claude too.
   const launchEnv = headless ? { ...env, CLAUDE_GATEWAY_URL: '' } : env;
   const parts = headlessParts(rest);

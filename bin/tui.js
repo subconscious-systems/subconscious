@@ -20,7 +20,7 @@ import {
   resolvedModelSetting,
 } from './profiles.js';
 import { discoverSessions, SESSION_HARNESSES } from './sessions.js';
-import { compareVersions, fetchLatestVersion } from './update-check.js';
+import { cachedLatestVersion, compareVersions } from './update-check.js';
 
 const BIN_DIR = path.dirname(fileURLToPath(import.meta.url));
 const TUI_SOURCE_DIR = path.resolve(BIN_DIR, '../tui');
@@ -306,7 +306,7 @@ export async function loadRemoteTuiUpdates(state, options = {}) {
   };
   const resolveCatalog = options.resolveCatalog || resolveModelCatalog;
   const discover = options.discoverSessions || discoverSessions;
-  const fetchLatest = options.fetchLatestVersion || fetchLatestVersion;
+  const fetchLatest = options.fetchLatestVersion || cachedLatestVersion;
   const readApiKey = options.getApiKey || getApiKey;
   const updateDisabled =
     options.disableUpdateCheck ??

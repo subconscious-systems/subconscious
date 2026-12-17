@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import {
   compareVersions,
@@ -12,6 +15,19 @@ import {
 } from '../bin/update-check.js';
 
 process.env.NO_COLOR = '1';
+
+async function cacheFile() {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'subc-update-cache-'));
+  return path.join(dir, 'update-check.json');
+}
+
+async function writeCache(file, version, checkedAt) {
+  await fs.writeFile(
+    file,
+    `${JSON.stringify({ version, checkedAt })}\n`,
+    'utf-8',
+  );
+}
 
 test('compareVersions follows semantic version precedence', () => {
   assert.equal(compareVersions('4.0.1', '4.0.0'), 1);
@@ -206,6 +222,7 @@ test('showUpdateNotice stays silent when current, disabled, or offline', async (
       fetchImpl: async () => {
         throw new Error('offline');
       },
+      updateCacheFile: await cacheFile(),
       write,
     }),
     null,
@@ -215,4 +232,134 @@ test('showUpdateNotice stays silent when current, disabled, or offline', async (
     null,
   );
   assert.deepEqual(output, []);
+});
+
+test('the update check cache', async () => {
+  // The check runs before every launch and waits on the registry, so its
+  // answer is cached for a day: a fresh cache answers without a request, a
+  // stale one refetches and rewrites itself, and a failed fetch leaves the
+  // previous answer alone so the next launch retries.
+  //
+  // The TTL arrived with the cache itself, so it is read through the module
+  // namespace instead of a named import: on the revision before the cache
+  // existed this file must still load, so the check below fails there on the
+  // missing cache behavior rather than on a module-link error.
+  const { UPDATE_CHECK_CACHE_TTL_MS } = await import('../bin/update-check.js');
+  const file = await cacheFile();
+  await writeCache(file, '99.0.0', Date.now());
+  const output = [];
+  const result = await showUpdateNotice({
+    currentVersion: '4.0.0',
+    interactive: false,
+    fetchImpl: async () => {
+      throw new Error('the cache must have answered without a request');
+    },
+    updateCacheFile: file,
+    write: (text) => output.push(text),
+  });
+  assert.equal(result.latestVersion, '99.0.0');
+  assert.match(output.join(''), /4\.0\.0 {2}→ {2}99\.0\.0/);
+
+  // Stale: the request runs again and the cache is rewritten.
+  await writeCache(
+    file,
+    '99.0.0',
+    Date.now() - UPDATE_CHECK_CACHE_TTL_MS - 1000,
+  );
+  let fetches = 0;
+  const refreshed = await showUpdateNotice({
+    currentVersion: '4.2.0',
+    interactive: false,
+    fetchImpl: async () => {
+      fetches += 1;
+      return { ok: true, json: async () => ({ version: '4.3.0' }) };
+    },
+    updateCacheFile: file,
+    write: () => {},
+  });
+  assert.equal(refreshed.latestVersion, '4.3.0');
+  assert.equal(fetches, 1);
+  const stored = JSON.parse(await fs.readFile(file, 'utf-8'));
+  assert.equal(stored.version, '4.3.0');
+  assert.ok(stored.checkedAt > Date.now() - 60_000);
+
+  // The rewritten cache is fresh again: no second request.
+  await showUpdateNotice({
+    currentVersion: '4.2.0',
+    interactive: false,
+    fetchImpl: async () => {
+      fetches += 1;
+      return { ok: true, json: async () => ({ version: '4.4.0' }) };
+    },
+    updateCacheFile: file,
+    write: () => {},
+  });
+  assert.equal(fetches, 1);
+
+  // A failed fetch caches nothing: the next launch still tries the registry.
+  const failing = await cacheFile();
+  await fs.writeFile(failing, 'not json at all', 'utf-8');
+  let failureFetches = 0;
+  assert.equal(
+    await showUpdateNotice({
+      currentVersion: '4.1.0',
+      interactive: false,
+      fetchImpl: async () => {
+        failureFetches += 1;
+        throw new Error('offline');
+      },
+      updateCacheFile: failing,
+      write: () => {},
+    }),
+    null,
+  );
+  assert.equal(await fs.readFile(failing, 'utf-8'), 'not json at all');
+  await showUpdateNotice({
+    currentVersion: '4.1.0',
+    interactive: false,
+    fetchImpl: async () => {
+      failureFetches += 1;
+      return { ok: true, json: async () => ({ version: '4.5.0' }) };
+    },
+    updateCacheFile: failing,
+    write: () => {},
+  });
+  assert.equal(
+    failureFetches,
+    2,
+    'a failed fetch must not be served as a cache hit',
+  );
+  const recovered = JSON.parse(await fs.readFile(failing, 'utf-8'));
+  assert.equal(recovered.version, '4.5.0');
+});
+
+test('SUBC_DISABLE_UPDATE_CHECK bypasses the update cache entirely', async () => {
+  // The opt-out must stay a full opt-out: no request, no notice, and no cache
+  // read or write that could surface a newer version on a later launch.
+  const file = await cacheFile();
+  await writeCache(file, '99.0.0', Date.now());
+  const before = await fs.readFile(file, 'utf-8');
+  const output = [];
+
+  const previous = process.env.SUBC_DISABLE_UPDATE_CHECK;
+  process.env.SUBC_DISABLE_UPDATE_CHECK = '1';
+  try {
+    assert.equal(
+      await showUpdateNotice({
+        currentVersion: '4.0.0',
+        interactive: false,
+        fetchImpl: async () => {
+          throw new Error('the disabled check must make no request');
+        },
+        updateCacheFile: file,
+        write: (text) => output.push(text),
+      }),
+      null,
+    );
+  } finally {
+    if (previous === undefined) delete process.env.SUBC_DISABLE_UPDATE_CHECK;
+    else process.env.SUBC_DISABLE_UPDATE_CHECK = previous;
+  }
+  assert.deepEqual(output, []);
+  assert.equal(await fs.readFile(file, 'utf-8'), before);
 });
