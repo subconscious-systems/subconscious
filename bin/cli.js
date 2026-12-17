@@ -641,13 +641,18 @@ async function main() {
   const agent = commandAgent;
   if (agent) {
     const updateController = new AbortController();
-    if (agentLaunch) {
-      // Fetch in the background: a slow or stalled registry must not delay
-      // the launch, and the request is abandoned when the launch returns.
-      void fetchLatestVersion({ signal: updateController.signal }).catch(
-        () => null,
-      );
-    }
+    const updateCheckDisabled =
+      process.env.SUBC_DISABLE_UPDATE_CHECK?.trim() === '1';
+    // Start the registry request alongside launch preparation so a slow
+    // registry never delays the agent. A result that has already arrived
+    // before launch gets its notice; otherwise the request is abandoned when
+    // the launch returns.
+    const updateCheckPromise =
+      agentLaunch && !updateCheckDisabled
+        ? fetchLatestVersion({ signal: updateController.signal }).catch(
+            () => null,
+          )
+        : null;
     try {
       const agentArgs = args.slice(1);
       const profile = await loadProfile(profileName);
@@ -655,6 +660,15 @@ async function main() {
         const action = parseAgentAction(agent, agentArgs);
         if (action.action !== 'status' && action.action !== 'uninstall') {
           requireNamedProfile(profile);
+        }
+      }
+      if (updateCheckPromise) {
+        const latestVersion = await Promise.race([
+          updateCheckPromise,
+          new Promise((resolve) => setImmediate(() => resolve(null))),
+        ]);
+        if (latestVersion) {
+          await showUpdateNotice({ latestVersion, interactive: false });
         }
       }
       await runAgent(agent, agentArgs, { profile });

@@ -225,6 +225,89 @@ test('showUpdateNotice stays silent when current, disabled, or offline', async (
   assert.deepEqual(output, []);
 });
 
+test('an agent launch makes no update request when the update check is disabled', async () => {
+  const root = await fs.mkdtemp(
+    path.join(os.tmpdir(), 'subc-update-disabled-'),
+  );
+  const home = path.join(root, 'home');
+  const bin = path.join(root, 'bin');
+  const marker = path.join(root, 'launched');
+  await fs.mkdir(home);
+  await fs.mkdir(bin);
+  await fs.writeFile(
+    path.join(bin, 'opencode'),
+    '#!/bin/sh\n' +
+      'if [ "$1" = "--help" ]; then\n' +
+      "  printf '%s\\n' '  --standalone  Use a private server'\n" +
+      '  exit 0\n' +
+      'fi\n' +
+      ': > "$LAUNCH_MARKER"\n' +
+      'exit 0\n',
+    { mode: 0o755 },
+  );
+  const sockets = [];
+  const proxy = net.createServer((socket) => {
+    sockets.push(socket);
+    socket.on('error', () => {});
+  });
+  await new Promise((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (
+      /^(OPENCODE|XDG_|SUBC_|SUBCONSCIOUS_)/i.test(key) ||
+      /^(https?_proxy|no_proxy|all_proxy)$/i.test(key)
+    ) {
+      delete env[key];
+    }
+  }
+  env.HOME = home;
+  env.PATH = `${bin}:/usr/bin:/bin`;
+  env.TERM = 'xterm-256color';
+  env.SUBC_DISABLE_UPDATE_CHECK = '1';
+  env.SUBCONSCIOUS_API_KEY = 'sk-check';
+  env.SUBCONSCIOUS_MODELS = 'subconscious/check-model';
+  env.SUBCONSCIOUS_BASE_URL = 'http://127.0.0.1:9';
+  env.LAUNCH_MARKER = marker;
+  env.HTTPS_PROXY = `http://127.0.0.1:${proxy.address().port}`;
+  env.NO_PROXY = '';
+  const child = spawn(process.execPath, [CLI, 'opencode'], {
+    env,
+    cwd: root,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stderr = '';
+  child.stderr.on('data', (chunk) => {
+    stderr += chunk;
+  });
+  try {
+    const deadline = Date.now() + 1300;
+    let launched = false;
+    while (Date.now() < deadline) {
+      try {
+        await fs.access(marker);
+        launched = true;
+        break;
+      } catch {
+        // keep waiting
+      }
+      if (child.exitCode !== null) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(launched, true, `opencode did not launch; stderr=${stderr}`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(
+      sockets.length,
+      0,
+      'agent launch connected to the update-check proxy while updates were disabled',
+    );
+  } finally {
+    if (child.exitCode === null) child.kill('SIGKILL');
+    for (const socket of sockets) socket.destroy();
+    await new Promise((resolve) => proxy.close(resolve));
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 test('an agent launch does not wait on the npm update check', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'subc-update-launch-'));
   const home = path.join(root, 'home');
