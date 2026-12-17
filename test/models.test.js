@@ -9,6 +9,7 @@ import {
   parseCatalogEntries,
   resolveModelCatalog,
 } from '../bin/models.js';
+import { describeFailure } from '../bin/network.js';
 
 function jsonResponse(data, status = 200) {
   return {
@@ -474,4 +475,65 @@ test('parseCatalogEntries keeps only well-formed ids and carries optional fields
       capabilities: { tools: true },
     },
   ]);
+});
+
+test('resolveModelCatalog skips the public retry when the key-scoped request times out', async () => {
+  let requests = 0;
+  const keepAlive = setInterval(() => {}, 1000);
+  try {
+    const result = await resolveModelCatalog({
+      baseUrl: 'https://gateway.example',
+      apiKey: 'sk-test',
+      selectedModel: 'subconscious/custom',
+      fallbackModels: ['subconscious/default'],
+      timeoutMs: 25,
+      fetchImpl: (_url, options) => {
+        requests += 1;
+        return new Promise((_resolve, reject) => {
+          options.signal.addEventListener(
+            'abort',
+            () => {
+              const error = new Error('aborted');
+              error.name = 'AbortError';
+              reject(error);
+            },
+            { once: true },
+          );
+        });
+      },
+    });
+
+    assert.equal(requests, 1);
+    assert.equal(result.source, 'packaged');
+    assert.match(result.error.message, /timed out after 25ms/);
+    // The launch prints this to people: no internal marker in parentheses.
+    assert.equal(
+      describeFailure(result.error),
+      'Model discovery timed out after 25ms',
+    );
+    assert.deepEqual(result.models, [
+      'subconscious/custom',
+      'subconscious/default',
+    ]);
+  } finally {
+    clearInterval(keepAlive);
+  }
+});
+
+test('resolveModelCatalog skips the public retry after a transport failure', async () => {
+  const authorizations = [];
+  const result = await resolveModelCatalog({
+    baseUrl: 'https://gateway.example',
+    apiKey: 'sk-test',
+    selectedModel: 'subconscious/custom',
+    fallbackModels: ['subconscious/default'],
+    fetchImpl: async (_url, options) => {
+      authorizations.push(options.headers.Authorization);
+      throw new TypeError('fetch failed');
+    },
+  });
+
+  assert.deepEqual(authorizations, ['Bearer sk-test']);
+  assert.equal(result.source, 'packaged');
+  assert.match(result.error.message, /fetch failed/);
 });

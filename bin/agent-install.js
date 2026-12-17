@@ -17,7 +17,8 @@ import { compareVersions } from './update-check.js';
 /**
  * Common locations a freshly-installed coding-agent binary lands in but which
  * are often NOT on the current process's PATH (e.g. aider/claude install into
- * `~/.local/bin`; npm globals into the npm prefix bin). Best-effort, deduped.
+ * `~/.local/bin`). Cheap filesystem paths only: the npm global bin is looked
+ * up lazily by npmGlobalBinDirs when the binary is still missing.
  */
 export function candidateBinDirs() {
   const home = os.homedir();
@@ -36,23 +37,25 @@ export function candidateBinDirs() {
     dirs.push('/usr/local/bin');
   }
 
-  // npm global bin (best-effort — npm may be absent).
+  // Dedupe, drop empties.
+  return [...new Set(dirs.filter(Boolean))];
+}
+
+/**
+ * The npm global bin directory, asked of npm only when discovery needs it
+ * (best-effort — npm may be absent).
+ */
+export function npmGlobalBinDirs() {
   try {
     const prefix = execFileSync('npm', ['prefix', '-g'], {
       encoding: 'utf-8',
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
-    if (prefix) {
-      dirs.push(
-        process.platform === 'win32' ? prefix : path.join(prefix, 'bin'),
-      );
-    }
+    if (!prefix) return [];
+    return [process.platform === 'win32' ? prefix : path.join(prefix, 'bin')];
   } catch {
-    // npm not available — skip.
+    return [];
   }
-
-  // Dedupe, drop empties.
-  return [...new Set(dirs.filter(Boolean))];
 }
 
 /** The binary directory the agent's own installer uses, if it declares one. */
@@ -76,13 +79,7 @@ function binExts() {
  * containing the executable if found, otherwise null. Searching the candidate
  * dirs lets us find binaries installed this session that aren't on PATH yet.
  */
-async function resolveBinPath(bin, preferredDirs = []) {
-  const pathDirs = (process.env.PATH || '')
-    .split(path.delimiter)
-    .filter(Boolean);
-  const dirs = [
-    ...new Set([...preferredDirs, ...pathDirs, ...candidateBinDirs()]),
-  ];
+async function findBinInDirs(bin, dirs) {
   const exts = binExts();
   for (const dir of dirs) {
     for (const ext of exts) {
@@ -96,6 +93,19 @@ async function resolveBinPath(bin, preferredDirs = []) {
     }
   }
   return null;
+}
+
+async function resolveBinPath(bin, preferredDirs = []) {
+  const pathDirs = (process.env.PATH || '')
+    .split(path.delimiter)
+    .filter(Boolean);
+  const dirs = [
+    ...new Set([...preferredDirs, ...pathDirs, ...candidateBinDirs()]),
+  ];
+  const found = await findBinInDirs(bin, dirs);
+  if (found) return found;
+  const npmDirs = npmGlobalBinDirs().filter((dir) => !dirs.includes(dir));
+  return findBinInDirs(bin, npmDirs);
 }
 
 /**

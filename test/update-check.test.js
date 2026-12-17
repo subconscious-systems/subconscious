@@ -9,6 +9,7 @@ import {
   renderUpdateNotice,
   renderUpdateOptions,
   showUpdateNotice,
+  withBackgroundUpdateCheck,
 } from '../bin/update-check.js';
 
 process.env.NO_COLOR = '1';
@@ -215,4 +216,78 @@ test('showUpdateNotice stays silent when current, disabled, or offline', async (
     null,
   );
   assert.deepEqual(output, []);
+});
+
+const registryReply = (version) => async () => ({
+  ok: true,
+  json: async () => ({ version }),
+});
+
+test('withBackgroundUpdateCheck announces a newer version after the launch returns', async () => {
+  const events = [];
+  const result = await withBackgroundUpdateCheck(
+    async () => {
+      events.push('launch start');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      events.push('launch end');
+      return 'agent result';
+    },
+    {
+      disabled: false,
+      currentVersion: '9.4.2',
+      fetchImpl: registryReply('99.0.0'),
+      write: (text) => events.push(text),
+    },
+  );
+
+  assert.equal(result, 'agent result');
+  assert.deepEqual(events.slice(0, 2), ['launch start', 'launch end']);
+  assert.equal(events.length, 3);
+  assert.match(events[2], /Update available/);
+  assert.match(events[2], /99\.0\.0/);
+});
+
+test('withBackgroundUpdateCheck starts the launch without waiting on npm and abandons a pending request', async () => {
+  let requestSignal;
+  let launchStarted = false;
+  const written = [];
+  await withBackgroundUpdateCheck(
+    async () => {
+      launchStarted = true;
+    },
+    {
+      disabled: false,
+      currentVersion: '9.4.2',
+      fetchImpl: (_url, options) => {
+        requestSignal = options.signal;
+        return new Promise(() => {});
+      },
+      write: (text) => written.push(text),
+    },
+  );
+
+  assert.equal(launchStarted, true);
+  assert.equal(requestSignal.aborted, true);
+  assert.deepEqual(written, []);
+});
+
+test('withBackgroundUpdateCheck stays quiet when current, and makes no request when disabled', async () => {
+  const written = [];
+  await withBackgroundUpdateCheck(async () => {}, {
+    disabled: false,
+    currentVersion: '9.4.2',
+    fetchImpl: registryReply('9.4.2'),
+    write: (text) => written.push(text),
+  });
+  assert.deepEqual(written, []);
+
+  let requests = 0;
+  await withBackgroundUpdateCheck(async () => {}, {
+    disabled: true,
+    fetchImpl: async () => {
+      requests += 1;
+      return registryReply('99.0.0')();
+    },
+  });
+  assert.equal(requests, 0);
 });

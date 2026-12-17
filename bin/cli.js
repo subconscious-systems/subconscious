@@ -53,7 +53,7 @@ import {
 import { sessionsCommand } from './sessions.js';
 import { printT3Help, t3Command } from './t3.js';
 import { runTui } from './tui.js';
-import { showUpdateNotice } from './update-check.js';
+import { showUpdateNotice, withBackgroundUpdateCheck } from './update-check.js';
 import { upgradeCommand } from './upgrade.js';
 import { printUsageHelp, usageCommand } from './usage.js';
 
@@ -375,6 +375,16 @@ function extractProfile(argv) {
   return { args, profileName, profileExplicit };
 }
 
+function isAgentLaunchRequest(agent, agentArgs) {
+  if (!agent || isHeadlessRequest(agent, agentArgs)) return false;
+  if (isAgentHelpRequest(agentArgs)) return false;
+  try {
+    return parseAgentAction(agent, agentArgs).action === 'launch';
+  } catch {
+    return false;
+  }
+}
+
 function requireNamedProfile(profile) {
   if (profile.name !== DEFAULT_PROFILE && !profile.exists) {
     throw new Error(
@@ -432,19 +442,6 @@ async function main() {
     process.stdout.isTTY === true &&
     process.env.TERM !== 'dumb';
 
-  // Headless runs are scripted: no npm request and no update prompt.
-  const headlessAgent = resolveAgent(command);
-  const headless = Boolean(
-    headlessAgent && isHeadlessRequest(headlessAgent, args.slice(1)),
-  );
-
-  // Explicit commands can wait on npm. The TUI opens immediately and prompts
-  // only after a newer version is found.
-  if (!launchTui && !headless) {
-    const update = await showUpdateNotice();
-    if (update?.action === 'updated' || update?.action === 'cancel') return;
-  }
-
   if (launchTui) {
     let disableUpdateCheck = false;
     for (;;) {
@@ -467,6 +464,21 @@ async function main() {
       command = args[0];
       break;
     }
+  }
+
+  // What this run does is decided once, from the command it will execute:
+  // the TUI's selection when it opened, the command line otherwise.
+  const agent = resolveAgent(command);
+  const agentArgs = args.slice(1);
+  const headless = Boolean(agent && isHeadlessRequest(agent, agentArgs));
+  const agentLaunch = isAgentLaunchRequest(agent, agentArgs);
+
+  // Explicit commands can wait on npm. Headless runs are scripted: no npm
+  // request and no update prompt. The TUI offers its own update prompt, and
+  // an agent launch never waits on npm (see withBackgroundUpdateCheck).
+  if (!launchTui && !headless && !agentLaunch) {
+    const update = await showUpdateNotice();
+    if (update?.action === 'updated' || update?.action === 'cancel') return;
   }
 
   if (
@@ -627,17 +639,19 @@ async function main() {
     return;
   }
 
-  const agent = resolveAgent(command);
   if (agent) {
-    const agentArgs = args.slice(1);
-    const profile = await loadProfile(profileName);
-    if (!isAgentHelpRequest(agentArgs)) {
-      const action = parseAgentAction(agent, agentArgs);
-      if (action.action !== 'status' && action.action !== 'uninstall') {
-        requireNamedProfile(profile);
+    const run = async () => {
+      const profile = await loadProfile(profileName);
+      if (!isAgentHelpRequest(agentArgs)) {
+        const action = parseAgentAction(agent, agentArgs);
+        if (action.action !== 'status' && action.action !== 'uninstall') {
+          requireNamedProfile(profile);
+        }
       }
-    }
-    await runAgent(agent, agentArgs, { profile });
+      await runAgent(agent, agentArgs, { profile });
+    };
+    if (agentLaunch) await withBackgroundUpdateCheck(run);
+    else await run();
     return;
   }
 

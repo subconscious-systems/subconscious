@@ -7,7 +7,13 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { AGENTS, agentById, installAdvice } from '../bin/agent-data.js';
+import { candidateBinDirs, locateAgent } from '../bin/agent-install.js';
 import { loadHarnessManifest } from '../bin/harness-manifest.js';
+
+// Tests that drive the CLI with POSIX shell fakes (#!/bin/sh binaries, a
+// ':'-separated PATH, HOME as the home directory), which Windows cannot run.
+const POSIX_ONLY =
+  process.platform === 'win32' && 'POSIX shell fakes do not run on Windows';
 
 const CLI = fileURLToPath(new URL('../bin/cli.js', import.meta.url));
 const PIPE_TO_SHELL =
@@ -134,4 +140,84 @@ test('Windows: a missing agent prints how to install it and exits 127', async ()
   assert.match(text, /DeepSeek Harness isn't installed/);
   assert.match(text, /Install it with: npm i -g @deepseek-ai\/dsh/);
   assert.match(text, /Official install page: https:\/\/www\.deepseek\.com/);
+});
+
+test('candidateBinDirs does not ask npm for its global prefix', {
+  skip: POSIX_ONLY,
+}, async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'subc-bin-dirs-'));
+  const bin = path.join(dir, 'bin');
+  const home = path.join(dir, 'home');
+  const log = path.join(dir, 'npm.log');
+  await fs.mkdir(bin);
+  await fs.mkdir(home);
+  await fs.writeFile(
+    path.join(bin, 'npm'),
+    `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(log)}\nexit 0\n`,
+    { mode: 0o755 },
+  );
+  const saved = { PATH: process.env.PATH, HOME: process.env.HOME };
+  process.env.PATH = `${bin}:/usr/bin:/bin`;
+  process.env.HOME = home;
+  try {
+    const dirs = candidateBinDirs();
+    assert.ok(dirs.includes(path.join(home, '.local', 'bin')));
+    assert.equal(existsSync(log), false);
+  } finally {
+    process.env.PATH = saved.PATH;
+    if (saved.HOME === undefined) delete process.env.HOME;
+    else process.env.HOME = saved.HOME;
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('locateAgent finds a binary on PATH without npm and falls back to the npm prefix', {
+  skip: POSIX_ONLY,
+}, async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'subc-locate-agent-'));
+  const bin = path.join(dir, 'bin');
+  const onPath = path.join(dir, 'on-path');
+  const customBin = path.join(dir, 'custom', 'bin');
+  const home = path.join(dir, 'home');
+  const log = path.join(dir, 'npm.log');
+  const binary = 'subc-lazy-agent-probe';
+  await Promise.all([
+    fs.mkdir(bin),
+    fs.mkdir(onPath),
+    fs.mkdir(customBin, { recursive: true }),
+    fs.mkdir(home),
+  ]);
+  for (const file of [
+    path.join(onPath, binary),
+    path.join(customBin, binary),
+  ]) {
+    await fs.writeFile(file, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  }
+  await fs.writeFile(
+    path.join(bin, 'npm'),
+    `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(log)}\nprintf '%s\\n' ${JSON.stringify(path.join(dir, 'custom'))}\nexit 0\n`,
+    { mode: 0o755 },
+  );
+  const agent = {
+    id: 'fake',
+    name: 'Fake',
+    install: { install_dir: '~/.fake/bin' },
+    launch: { argv: [binary] },
+  };
+  const saved = { PATH: process.env.PATH, HOME: process.env.HOME };
+  process.env.HOME = home;
+  try {
+    process.env.PATH = `${onPath}:${bin}:/usr/bin:/bin`;
+    assert.equal(await locateAgent(agent), onPath);
+    assert.equal(existsSync(log), false);
+
+    process.env.PATH = `${bin}:/usr/bin:/bin`;
+    assert.equal(await locateAgent(agent), customBin);
+    assert.match(await fs.readFile(log, 'utf8'), /prefix -g/);
+  } finally {
+    process.env.PATH = saved.PATH;
+    if (saved.HOME === undefined) delete process.env.HOME;
+    else process.env.HOME = saved.HOME;
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });
