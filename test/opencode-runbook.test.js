@@ -503,82 +503,118 @@ test('the OpenCode key setting is not OPENCODE_API_KEY, from the env or the prof
 // each launch: cache it per binary identity so a warm launch starts opencode
 // once, and re-probe as soon as the binary changes.
 test('OpenCode caches the standalone probe per binary and re-probes after an update', async () => {
-  const dir = await fs.mkdtemp(path.join(testDir, 'opencode-cache-'));
+  const root = await fs.mkdtemp(path.join(testDir, 'opencode-cache-'));
   try {
-    const binDir = path.join(dir, 'bin');
-    const home = path.join(dir, 'home');
-    const cache = path.join(dir, 'cache');
-    const calls = path.join(dir, 'calls.log');
-    await fs.mkdir(binDir);
-    await fs.mkdir(home);
-    const fake = path.join(binDir, 'opencode');
-    // Both binaries are the same size so an in-place rewrite within one
-    // second collides with a second-resolution stat identity.
-    const helpLine = (major) =>
-      major === 2
-        ? '  --standalone  Use a private server'
-        : '  --help  Show help'.padEnd(36);
-    const writeBinary = async (major) => {
-      const line = helpLine(major);
-      await fs.writeFile(
-        fake,
-        '#!/bin/sh\n' +
-          'if [ -n "$CALL_LOG" ]; then printf \'call:%s\\n\' "$*" >> "$CALL_LOG"; fi\n' +
-          'if [ "$1" = "--help" ]; then\n' +
-          `  printf '%s\\n' '${line}'\n` +
-          '  exit 0\n' +
-          'fi\n' +
-          'exit 0\n',
-        { mode: 0o755 },
+    // GNU stat has sub-second timestamps; macOS/BSD stat only has whole
+    // seconds. Emulate macOS/BSD stat for the second pass so the same-second
+    // rewrite check exercises that identity path too.
+    const bsdStatDir = path.join(root, 'bsd-stat');
+    await fs.mkdir(bsdStatDir);
+    await fs.writeFile(
+      path.join(bsdStatDir, 'stat'),
+      '#!/bin/sh\n' +
+        'for arg in "$@"; do\n' +
+        '  if [ "$arg" = "-c" ]; then exit 1; fi\n' +
+        'done\n' +
+        'prev=""\n' +
+        'target=""\n' +
+        'format=""\n' +
+        'for arg in "$@"; do\n' +
+        '  if [ "$prev" = "-f" ]; then format="$arg"; fi\n' +
+        '  prev="$arg"\n' +
+        '  target="$arg"\n' +
+        'done\n' +
+        'if [ -n "$format" ]; then\n' +
+        '  exec node -e \'const fs=require("node:fs");const s=fs.statSync(process.argv[1],{bigint:true});process.stdout.write(s.ino+":"+(s.mtimeNs/1000000000n)+":"+(s.ctimeNs/1000000000n)+":"+s.size+"\\n")\' "$target"\n' +
+        'fi\n' +
+        'exit 1\n',
+      { mode: 0o755 },
+    );
+
+    const check = async (label, statPath) => {
+      const dir = path.join(root, label);
+      const binDir = path.join(dir, 'bin');
+      const home = path.join(dir, 'home');
+      const cache = path.join(dir, 'cache');
+      const calls = path.join(dir, 'calls.log');
+      await fs.mkdir(binDir, { recursive: true });
+      await fs.mkdir(home, { recursive: true });
+      const fake = path.join(binDir, 'opencode');
+      // Both binaries are the same size so an in-place rewrite within one
+      // second collides with a second-resolution stat identity.
+      const helpLine = (major) =>
+        major === 2
+          ? '  --standalone  Use a private server'
+          : '  --help  Show help'.padEnd(36);
+      const writeBinary = async (major) => {
+        const line = helpLine(major);
+        await fs.writeFile(
+          fake,
+          '#!/bin/sh\n' +
+            'if [ -n "$CALL_LOG" ]; then printf \'call:%s\\n\' "$*" >> "$CALL_LOG"; fi\n' +
+            'if [ "$1" = "--help" ]; then\n' +
+            `  printf '%s\\n' '${line}'\n` +
+            '  exit 0\n' +
+            'fi\n' +
+            'exit 0\n',
+          { mode: 0o755 },
+        );
+      };
+      const env = {
+        ...process.env,
+        HOME: home,
+        XDG_CACHE_HOME: cache,
+        PATH: `${statPath}${binDir}:${process.env.PATH}`,
+        GATEWAY_URL: 'https://gateway.example',
+        API_KEY: 'sk-test',
+        MODEL: 'subconscious/glm-5.3-marathon',
+        CALL_LOG: calls,
+      };
+      const run = async () => {
+        const result = runSync(launchCommand('opencode', { env }));
+        assert.equal(result.status, 0, result.stderr);
+        return (await fs.readFile(calls, 'utf8')).split('\n').filter(Boolean);
+      };
+
+      await writeBinary(2);
+      assert.deepEqual(await run(), ['call:--help', 'call:--standalone']);
+      await fs.writeFile(calls, '');
+      assert.deepEqual(await run(), ['call:--standalone']);
+
+      // Rewriting the same path with a same-size 1.x binary inside the same
+      // second must still get a fresh probe rather than the cached 2.x answer.
+      let checked = false;
+      for (let attempt = 0; attempt < 5 && !checked; attempt++) {
+        const wait =
+          Date.now() % 1000 < 100 ? 0 : 1000 - (Date.now() % 1000) + 20;
+        if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+        await writeBinary(2);
+        const before = await fs.stat(fake);
+        await fs.writeFile(calls, '');
+        assert.deepEqual(await run(), ['call:--help', 'call:--standalone']);
+        await writeBinary(1);
+        const after = await fs.stat(fake);
+        if (
+          Math.floor(before.ctimeMs / 1000) !==
+            Math.floor(after.ctimeMs / 1000) ||
+          Math.floor(before.mtimeMs / 1000) !== Math.floor(after.mtimeMs / 1000)
+        ) {
+          continue;
+        }
+        await fs.writeFile(calls, '');
+        assert.deepEqual(await run(), ['call:--help', 'call:']);
+        checked = true;
+      }
+      assert.equal(
+        checked,
+        true,
+        `${label}: could not rewrite within the same second`,
       );
     };
-    const env = {
-      ...process.env,
-      HOME: home,
-      XDG_CACHE_HOME: cache,
-      PATH: `${binDir}:${process.env.PATH}`,
-      GATEWAY_URL: 'https://gateway.example',
-      API_KEY: 'sk-test',
-      MODEL: 'subconscious/glm-5.3-marathon',
-      CALL_LOG: calls,
-    };
-    const run = async () => {
-      const result = runSync(launchCommand('opencode', { env }));
-      assert.equal(result.status, 0, result.stderr);
-      return (await fs.readFile(calls, 'utf8')).split('\n').filter(Boolean);
-    };
 
-    await writeBinary(2);
-    assert.deepEqual(await run(), ['call:--help', 'call:--standalone']);
-    await fs.writeFile(calls, '');
-    assert.deepEqual(await run(), ['call:--standalone']);
-
-    // Rewriting the same path with a same-size 1.x binary inside the same
-    // second must still get a fresh probe rather than the cached 2.x answer.
-    let checked = false;
-    for (let attempt = 0; attempt < 5 && !checked; attempt++) {
-      const wait =
-        Date.now() % 1000 < 100 ? 0 : 1000 - (Date.now() % 1000) + 20;
-      if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
-      await writeBinary(2);
-      const before = await fs.stat(fake);
-      await fs.writeFile(calls, '');
-      assert.deepEqual(await run(), ['call:--help', 'call:--standalone']);
-      await writeBinary(1);
-      const after = await fs.stat(fake);
-      if (
-        Math.floor(before.ctimeMs / 1000) !==
-          Math.floor(after.ctimeMs / 1000) ||
-        Math.floor(before.mtimeMs / 1000) !== Math.floor(after.mtimeMs / 1000)
-      ) {
-        continue;
-      }
-      await fs.writeFile(calls, '');
-      assert.deepEqual(await run(), ['call:--help', 'call:']);
-      checked = true;
-    }
-    assert.equal(checked, true, 'could not rewrite within the same second');
+    await check('gnu', '');
+    await check('bsd', `${bsdStatDir}:`);
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(root, { recursive: true, force: true });
   }
 });

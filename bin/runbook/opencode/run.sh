@@ -67,8 +67,24 @@ binary_identity() {
   fi
   # GNU stat: %.9Y/%.9Z are sub-second mtime/ctime, so a same-size in-place
   # rewrite within one second still changes the identity.
-  stat -L -c '%i:%.9Y:%.9Z:%s' "$target" 2>/dev/null && return 0
-  stat -L -f '%i:%m:%c:%z' "$target" 2>/dev/null && return 0
+  if stat -L -c '%i:%.9Y:%.9Z:%s' "$target" 2>/dev/null; then
+    return 0
+  fi
+  # BSD/macOS stat reports timestamps in whole seconds only, so ask node
+  # (which subc itself runs on) for nanosecond mtime/ctime instead.
+  if command -v node >/dev/null 2>&1; then
+    node -e 'const fs=require("node:fs");const s=fs.statSync(process.argv[1],{bigint:true});process.stdout.write(`${s.ino}:${s.mtimeNs}:${s.ctimeNs}:${s.size}\n`)' "$target" 2>/dev/null && return 0
+  fi
+  # Without a sub-second metadata tool, identify the binary by content rather
+  # than a cache key that can collide after an in-place rewrite.
+  local digest=
+  if command -v sha256sum >/dev/null 2>&1; then
+    digest="$(sha256sum "$target" 2>/dev/null || true)"
+  elif command -v shasum >/dev/null 2>&1; then
+    digest="$(shasum -a 256 "$target" 2>/dev/null || true)"
+  fi
+  digest="${digest%% *}"
+  [[ -n "$digest" ]] && printf 'sha256:%s\n' "$digest"
   return 0
 }
 
