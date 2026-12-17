@@ -65,7 +65,9 @@ binary_identity() {
     real="$(readlink -f "$target" 2>/dev/null || true)"
     [[ -n "$real" ]] && target="$real"
   fi
-  stat -L -c '%i:%Y:%Z:%s' "$target" 2>/dev/null && return 0
+  # GNU stat: %.9Y/%.9Z are sub-second mtime/ctime, so a same-size in-place
+  # rewrite within one second still changes the identity.
+  stat -L -c '%i:%.9Y:%.9Z:%s' "$target" 2>/dev/null && return 0
   stat -L -f '%i:%m:%c:%z' "$target" 2>/dev/null && return 0
   return 0
 }

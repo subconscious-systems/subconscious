@@ -512,24 +512,26 @@ test('OpenCode caches the standalone probe per binary and re-probes after an upd
     await fs.mkdir(binDir);
     await fs.mkdir(home);
     const fake = path.join(binDir, 'opencode');
+    // Both binaries are the same size so an in-place rewrite within one
+    // second collides with a second-resolution stat identity.
+    const helpLine = (major) =>
+      major === 2
+        ? '  --standalone  Use a private server'
+        : '  --help  Show help'.padEnd(36);
     const writeBinary = async (major) => {
-      const helpLine =
-        major === 2
-          ? '  --standalone  Use a private server'
-          : '  --help  Show help';
+      const line = helpLine(major);
       await fs.writeFile(
         fake,
         '#!/bin/sh\n' +
           'if [ -n "$CALL_LOG" ]; then printf \'call:%s\\n\' "$*" >> "$CALL_LOG"; fi\n' +
           'if [ "$1" = "--help" ]; then\n' +
-          `  printf '%s\\n' '${helpLine}'\n` +
+          `  printf '%s\\n' '${line}'\n` +
           '  exit 0\n' +
           'fi\n' +
           'exit 0\n',
         { mode: 0o755 },
       );
     };
-    await writeBinary(2);
     const env = {
       ...process.env,
       HOME: home,
@@ -546,15 +548,36 @@ test('OpenCode caches the standalone probe per binary and re-probes after an upd
       return (await fs.readFile(calls, 'utf8')).split('\n').filter(Boolean);
     };
 
+    await writeBinary(2);
     assert.deepEqual(await run(), ['call:--help', 'call:--standalone']);
     await fs.writeFile(calls, '');
     assert.deepEqual(await run(), ['call:--standalone']);
 
-    await writeBinary(1);
-    const future = new Date(Date.now() + 5000);
-    await fs.utimes(fake, future, future);
-    await fs.writeFile(calls, '');
-    assert.deepEqual(await run(), ['call:--help', 'call:']);
+    // Rewriting the same path with a same-size 1.x binary inside the same
+    // second must still get a fresh probe rather than the cached 2.x answer.
+    let checked = false;
+    for (let attempt = 0; attempt < 5 && !checked; attempt++) {
+      const wait =
+        Date.now() % 1000 < 100 ? 0 : 1000 - (Date.now() % 1000) + 20;
+      if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+      await writeBinary(2);
+      const before = await fs.stat(fake);
+      await fs.writeFile(calls, '');
+      assert.deepEqual(await run(), ['call:--help', 'call:--standalone']);
+      await writeBinary(1);
+      const after = await fs.stat(fake);
+      if (
+        Math.floor(before.ctimeMs / 1000) !==
+          Math.floor(after.ctimeMs / 1000) ||
+        Math.floor(before.mtimeMs / 1000) !== Math.floor(after.mtimeMs / 1000)
+      ) {
+        continue;
+      }
+      await fs.writeFile(calls, '');
+      assert.deepEqual(await run(), ['call:--help', 'call:']);
+      checked = true;
+    }
+    assert.equal(checked, true, 'could not rewrite within the same second');
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
