@@ -33,8 +33,8 @@
 #       "apiType": "messages",
 #       "models": [
 #         {
-#           "id": "subconscious/glm-5.3-marathon",
-#           "name": "Subconscious GLM 5.3 Marathon",
+#           "id": "subconscious/deepseek-v4.1-flash-1214-marathon",
+#           "name": "Subconscious DeepSeek V4.1 Flash 1214 Marathon",
 #           "url": "https://your-gateway.example/v1/messages",
 #           "toolCalling": true,
 #           "vision": false,
