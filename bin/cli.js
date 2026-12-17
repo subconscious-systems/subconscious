@@ -375,6 +375,16 @@ function extractProfile(argv) {
   return { args, profileName, profileExplicit };
 }
 
+function isAgentLaunchRequest(agent, agentArgs) {
+  if (!agent || isHeadlessRequest(agent, agentArgs)) return false;
+  if (isAgentHelpRequest(agentArgs)) return false;
+  try {
+    return parseAgentAction(agent, agentArgs).action === 'launch';
+  } catch {
+    return false;
+  }
+}
+
 function requireNamedProfile(profile) {
   if (profile.name !== DEFAULT_PROFILE && !profile.exists) {
     throw new Error(
@@ -437,15 +447,7 @@ async function main() {
   const headless = Boolean(
     commandAgent && isHeadlessRequest(commandAgent, args.slice(1)),
   );
-  let agentLaunch = false;
-  if (commandAgent && !headless && !isAgentHelpRequest(args.slice(1))) {
-    try {
-      agentLaunch =
-        parseAgentAction(commandAgent, args.slice(1)).action === 'launch';
-    } catch {
-      agentLaunch = false;
-    }
-  }
+  const agentLaunch = isAgentLaunchRequest(commandAgent, args.slice(1));
 
   // Explicit commands can wait on npm. The TUI opens immediately and prompts
   // only after a newer version is found, and an agent launch keeps the update
@@ -638,8 +640,10 @@ async function main() {
     return;
   }
 
-  const agent = commandAgent;
+  const agent = resolveAgent(command);
   if (agent) {
+    const agentArgs = args.slice(1);
+    const launchRequest = isAgentLaunchRequest(agent, agentArgs);
     const updateController = new AbortController();
     const updateCheckDisabled =
       process.env.SUBC_DISABLE_UPDATE_CHECK?.trim() === '1';
@@ -648,13 +652,12 @@ async function main() {
     // before launch gets its notice; otherwise the request is abandoned when
     // the launch returns.
     const updateCheckPromise =
-      agentLaunch && !updateCheckDisabled
+      launchRequest && !updateCheckDisabled
         ? fetchLatestVersion({ signal: updateController.signal }).catch(
             () => null,
           )
         : null;
     try {
-      const agentArgs = args.slice(1);
       const profile = await loadProfile(profileName);
       if (!isAgentHelpRequest(agentArgs)) {
         const action = parseAgentAction(agent, agentArgs);
@@ -673,7 +676,7 @@ async function main() {
       }
       await runAgent(agent, agentArgs, { profile });
     } finally {
-      if (agentLaunch) updateController.abort();
+      if (launchRequest) updateController.abort();
     }
     return;
   }
