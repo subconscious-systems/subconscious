@@ -9,6 +9,7 @@ import {
   parseCatalogEntries,
   resolveModelCatalog,
 } from '../bin/models.js';
+import { describeFailure } from '../bin/network.js';
 
 function jsonResponse(data, status = 200) {
   return {
@@ -505,6 +506,11 @@ test('resolveModelCatalog skips the public retry when the key-scoped request tim
     assert.equal(requests, 1);
     assert.equal(result.source, 'packaged');
     assert.match(result.error.message, /timed out after 25ms/);
+    // The launch prints this to people: no internal marker in parentheses.
+    assert.equal(
+      describeFailure(result.error),
+      'Model discovery timed out after 25ms',
+    );
     assert.deepEqual(result.models, [
       'subconscious/custom',
       'subconscious/default',

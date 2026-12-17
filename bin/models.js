@@ -46,17 +46,18 @@ function abortError(message) {
 /**
  * The request never got a usable answer from the gateway: a connection
  * failure or a timeout. Repeating the same request without a key would
- * only pay a second timeout, so callers skip the public retry.
+ * only pay a second timeout, so callers skip the public retry. The mark is
+ * a plain flag, not `code`: error messages shown to people append `code`.
  */
 function unreachableCatalogError(message, cause) {
   const error = new Error(message);
-  error.code = 'MODEL_DISCOVERY_UNREACHABLE';
+  error.unreachable = true;
   if (cause !== undefined) error.cause = cause;
   return error;
 }
 
 function isUnreachableCatalogError(error) {
-  return error?.code === 'MODEL_DISCOVERY_UNREACHABLE';
+  return error?.unreachable === true;
 }
 
 export function normalizeModelIds(modelIds = [], selectedModel) {
