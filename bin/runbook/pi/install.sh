@@ -21,7 +21,7 @@
 #         "apiKey": "sk-gw-...",
 #         "headers": { "x-subconscious-client": "pi" },
 #         "models": [{
-#           "id": "subconscious/glm-5.3-marathon",
+#           "id": "subconscious/deepseek-v4.1-flash-1214-marathon",
 #           "contextWindow": 5000000,
 #           "maxTokens": 65536,
 #           "compat": {

@@ -484,7 +484,7 @@ DeepSeek Harness context and output settings used by the packaged runbook script
 subc config                         # list every profile and its file path
 subc -p staging config create      # create a profile with default settings
 subc -p staging config              # print that path and env file
-subc -p staging config --model subconscious/glm-5.3-marathon
+subc -p staging config --model subconscious/deepseek-v4.1-flash-1214-marathon
 subc -p staging config --model UNSET
 subc -p staging config --subagent-model subconscious/deepseek-v4-flash-marathon
 subc -p staging config --subagent-model UNSET
@@ -520,7 +520,7 @@ Named profiles work like AWS CLI profiles:
 subc -p staging config \
   --gateway-url https://staging.example \
   --api-key sk-staging-... \
-  --model subconscious/glm-5.3-marathon
+  --model subconscious/deepseek-v4.1-flash-1214-marathon
 
 subc -p staging claude
 subc -p staging copilot install
@@ -541,7 +541,6 @@ to the models packaged with the CLI:
 ```text
 subconscious/deepseek-v4.1-flash-1214-marathon (default)
 subconscious/deepseek-v4.1-flash-1017
-subconscious/glm-5.3-marathon
 subconscious/glm-5.2
 subconscious/tim-qwen3.6-27b
 subconscious/deepseek-v4-flash-marathon
@@ -552,10 +551,10 @@ Select a model per run, save it in the current profile, or override it through
 the environment:
 
 ```bash
-subc codex --model subconscious/glm-5.3-marathon
+subc codex --model subconscious/deepseek-v4.1-flash-1214-marathon
 subc config --model subconscious/deepseek-v4-flash-marathon
 subc config --subagent-model subconscious/tim-qwen3.6-27b
-export SUBCONSCIOUS_MODEL=subconscious/glm-5.3-marathon
+export SUBCONSCIOUS_MODEL=subconscious/deepseek-v4.1-flash-1214-marathon
 ```
 
 Every launch and install fetches the same live catalog without caching. Codex,
