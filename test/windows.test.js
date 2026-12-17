@@ -1014,6 +1014,76 @@ for (const action of ['install', 'uninstall'])
     );
   });
 
+test('Windows Pi install writes per-model cost, limits, reasoning and input from metadata', async (t) => {
+  const home = await temporary(t);
+  const models = ['subconscious/one', 'subconscious/two'];
+  const metadata = [
+    {
+      id: models[0],
+      limits: { context_length: 1000000, max_output_tokens: 128000 },
+      modalities: { input: ['text', 'image'] },
+      capabilities: { reasoning: { supported: true } },
+      cost: { input: 0.27, output: 0.9, cache_read: 0.027 },
+    },
+    {
+      id: models[1],
+      limits: { context_length: 5000000, max_output_tokens: 384000 },
+      modalities: { input: ['text'] },
+      capabilities: { reasoning: { supported: true } },
+    },
+  ];
+  await windowsSetup(
+    'pi',
+    'install',
+    [],
+    {
+      ...env,
+      HOME: home,
+      USERPROFILE: home,
+      MODEL: models[0],
+      SUBCONSCIOUS_MODELS: models.join('\n'),
+      SUBC_MODEL_METADATA: JSON.stringify(metadata),
+    },
+    { home, log: quiet },
+  );
+  const document = JSON.parse(
+    await fs.readFile(path.join(home, '.pi', 'agent', 'models.json'), 'utf8'),
+  );
+  const written = document.providers.subconscious.models;
+  assert.deepEqual(
+    written.map((model) => ({
+      id: model.id,
+      contextWindow: model.contextWindow,
+      maxTokens: model.maxTokens,
+      reasoning: model.reasoning,
+      input: model.input,
+      cost: model.cost,
+    })),
+    [
+      {
+        id: models[0],
+        contextWindow: 1000000,
+        maxTokens: 128000,
+        reasoning: true,
+        input: ['text', 'image'],
+        cost: { input: 0.27, output: 0.9, cacheRead: 0.027, cacheWrite: 0 },
+      },
+      {
+        id: models[1],
+        contextWindow: 5000000,
+        maxTokens: 384000,
+        reasoning: true,
+        input: ['text'],
+        cost: undefined,
+      },
+    ],
+  );
+  assert.deepEqual(written[0].compat, {
+    sendSessionAffinityHeaders: true,
+    sessionAffinityFormat: 'openai-nosession',
+  });
+});
+
 test('Copilot uses Roaming AppData and validates app and token options before writing', async (t) => {
   const home = await temporary(t);
   const appData = path.join(home, 'Roaming');

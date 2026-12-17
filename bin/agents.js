@@ -18,7 +18,7 @@ import {
 } from './agent-install.js';
 import { launchPlan, resolveInputs } from './agent-launch.js';
 import { planCommand, runCommand, scriptCommand } from './agent-spawn.js';
-import { getApiKey } from './auth.js';
+import { getApiKey, getPlatformUrl } from './auth.js';
 import {
   applyClaudePickerCatalog,
   CLAUDE_PICKER_ENV_DESCRIPTION,
@@ -38,7 +38,9 @@ import {
   takesModelValue,
 } from './headless-args.js';
 import {
+  fetchPlatformModelMetadata,
   isLiveModelSource,
+  mergeCatalogMetadata,
   PUBLIC_CATALOG_FALLBACK_MESSAGE,
   resolveModelCatalog,
 } from './models.js';
@@ -389,7 +391,12 @@ export function runbookEnv(
   return applyClaudePickerCatalog(env, picker, models);
 }
 
-async function resolvedModelsForLaunch(profile, apiKey, selectedModel) {
+async function resolvedModelsForLaunch(
+  profile,
+  apiKey,
+  selectedModel,
+  agentId,
+) {
   const ctx = buildContext(apiKey, selectedModel, profile);
   const catalog = await resolveModelCatalog({
     baseUrl: ctx.baseUrl,
@@ -406,7 +413,25 @@ async function resolvedModelsForLaunch(profile, apiKey, selectedModel) {
     );
     console.error(`  ${c.dim}${describeFailure(catalog.error)}${c.reset}\n`);
   }
-  return catalog;
+  if (agentId !== 'pi') return catalog;
+  try {
+    const platformEntries = await fetchPlatformModelMetadata({
+      platformUrl: getPlatformUrl(profile),
+      apiKey,
+    });
+    return {
+      ...catalog,
+      entries: mergeCatalogMetadata(
+        catalog.models,
+        catalog.entries,
+        platformEntries,
+      ),
+    };
+  } catch {
+    // Pricing metadata is optional; install and launch still work from the
+    // gateway catalog or packaged defaults.
+    return catalog;
+  }
 }
 
 export function selectLaunchModel(requestedModel, modelSource, catalog) {
@@ -449,6 +474,7 @@ async function runRunbookSetup(agent, argv, profile) {
     profile,
     apiKey,
     requestedModel,
+    agent.id,
   );
   const model = selectLaunchModel(requestedModel, modelSource, catalog);
   if (requestedModel && model !== requestedModel) {
@@ -600,6 +626,7 @@ async function launchAgent(agent, argv, profile, headless) {
     profile,
     apiKey,
     requestedModel,
+    agent.id,
   );
   const model = selectLaunchModel(requestedModel, modelSource, catalog);
   if (requestedModel && model !== requestedModel) {

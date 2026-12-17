@@ -15,6 +15,7 @@ import { proxyAwareFetch } from './network.js';
 const MODEL_ID_PATTERN = /^[-A-Za-z0-9._:/+]+$/;
 export const DEFAULT_MODEL_FETCH_TIMEOUT_MS = 3000;
 export const PUBLIC_MODELS_PATH = '/v1/models';
+export const PLATFORM_MODELS_PATH = '/api/v1/models?format=models.dev';
 export const PUBLIC_CATALOG_FALLBACK_MESSAGE =
   'Provisioned catalog unavailable; showing the public model list.';
 
@@ -100,19 +101,18 @@ function modelsEndpoint(baseUrl, path) {
   return `${gatewayOrigin(baseUrl)}${normalizedPath}`;
 }
 
-async function fetchModelsPayload({
-  baseUrl,
+async function fetchJsonPayload({
+  url,
   apiKey,
-  path,
   fetchImpl,
   timeoutMs,
   signal,
+  label = 'Model discovery',
 }) {
   if (typeof fetchImpl !== 'function') {
     throw new Error('This Node.js version does not support fetch');
   }
 
-  const endpoint = modelsEndpoint(baseUrl, path);
   const headers = {
     Accept: 'application/json',
     'Cache-Control': 'no-cache, no-store',
@@ -128,18 +128,16 @@ async function fetchModelsPayload({
   const unlink = linkAbortSignal(controller, signal);
 
   try {
-    if (signal?.aborted) throw abortError('Model discovery was cancelled');
+    if (signal?.aborted) throw abortError(`${label} was cancelled`);
     const aborted = new Promise((_, reject) => {
       const fail = () => {
-        if (signal?.aborted)
-          reject(abortError('Model discovery was cancelled'));
-        else
-          reject(new Error(`Model discovery timed out after ${timeoutMs}ms`));
+        if (signal?.aborted) reject(abortError(`${label} was cancelled`));
+        else reject(new Error(`${label} timed out after ${timeoutMs}ms`));
       };
       controller.signal.addEventListener('abort', fail, { once: true });
     });
     const discover = async () => {
-      const response = await fetchImpl(endpoint, {
+      const response = await fetchImpl(url, {
         method: 'GET',
         headers,
         cache: 'no-store',
@@ -147,27 +145,187 @@ async function fetchModelsPayload({
       });
 
       if (!response.ok) {
-        throw new Error(`Model discovery returned HTTP ${response.status}`);
+        throw new Error(`${label} returned HTTP ${response.status}`);
       }
 
-      const payload = await response.json();
-      if (!Array.isArray(payload?.data)) {
-        throw new Error('Model discovery returned an invalid response');
-      }
-
-      return payload.data;
+      return response.json();
     };
     return await Promise.race([discover(), aborted]);
   } catch (error) {
-    if (signal?.aborted) throw abortError('Model discovery was cancelled');
+    if (signal?.aborted) throw abortError(`${label} was cancelled`);
     if (controller.signal.aborted) {
-      throw new Error(`Model discovery timed out after ${timeoutMs}ms`);
+      throw new Error(`${label} timed out after ${timeoutMs}ms`);
     }
     throw error;
   } finally {
     unlink();
     clearTimeout(timeout);
   }
+}
+
+async function fetchModelsPayload({
+  baseUrl,
+  apiKey,
+  path,
+  fetchImpl,
+  timeoutMs,
+  signal,
+}) {
+  const payload = await fetchJsonPayload({
+    url: modelsEndpoint(baseUrl, path),
+    apiKey,
+    fetchImpl,
+    timeoutMs,
+    signal,
+  });
+  if (!Array.isArray(payload?.data)) {
+    throw new Error('Model discovery returned an invalid response');
+  }
+  return payload.data;
+}
+
+const isObject = (value) =>
+  Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+const finiteNumber = (value) =>
+  typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+
+function platformModelRecords(payload) {
+  const models = payload?.subconscious?.models;
+  if (Array.isArray(models)) {
+    return models.flatMap((record) =>
+      isObject(record) && typeof record.id === 'string'
+        ? [[record.id.trim(), record]]
+        : [],
+    );
+  }
+  if (!isObject(models)) return [];
+  return Object.entries(models)
+    .filter(([, record]) => isObject(record))
+    .map(([id, record]) => [id.trim(), record]);
+}
+
+/**
+ * Normalize the platform model feed's per-model fields. Only published values
+ * are carried through: missing fields stay null instead of being guessed.
+ */
+export function parsePlatformCatalogEntries(payload) {
+  return platformModelRecords(payload)
+    .filter(([id]) => MODEL_ID_PATTERN.test(id))
+    .map(([id, record]) => {
+      const limits = {};
+      const context = finiteNumber(record.limit?.context);
+      const output = finiteNumber(record.limit?.output);
+      if (context !== undefined) limits.context_length = context;
+      if (output !== undefined) limits.max_output_tokens = output;
+      const input = record.modalities?.input;
+      const modalities =
+        Array.isArray(input) && input.every((item) => typeof item === 'string')
+          ? { input: [...input] }
+          : null;
+      const costInput = finiteNumber(record.cost?.input);
+      const costOutput = finiteNumber(record.cost?.output);
+      const costRead = finiteNumber(record.cost?.cache_read);
+      const cost =
+        costInput !== undefined &&
+        costOutput !== undefined &&
+        costRead !== undefined
+          ? { input: costInput, output: costOutput, cache_read: costRead }
+          : null;
+      return {
+        id,
+        limits: Object.keys(limits).length ? limits : null,
+        modalities,
+        capabilities:
+          typeof record.reasoning === 'boolean'
+            ? { reasoning: { supported: record.reasoning } }
+            : null,
+        cost,
+      };
+    });
+}
+
+/** Fetch and parse the platform's published model metadata feed. */
+export async function fetchPlatformModelMetadata({
+  platformUrl,
+  apiKey,
+  fetchImpl = proxyAwareFetch,
+  timeoutMs = DEFAULT_MODEL_FETCH_TIMEOUT_MS,
+  signal,
+}) {
+  const origin = platformUrl?.trim().replace(/\/+$/, '');
+  if (!origin) throw new Error('Platform URL is not configured');
+  const payload = await fetchJsonPayload({
+    url: `${origin}${PLATFORM_MODELS_PATH}`,
+    apiKey,
+    fetchImpl,
+    timeoutMs,
+    signal,
+    label: 'Platform model discovery',
+  });
+  return parsePlatformCatalogEntries(payload);
+}
+
+/**
+ * Combine gateway catalog entries with platform metadata. Platform fields win
+ * when present; gateway fields fill the gaps. Pricing comes only from the
+ * platform feed.
+ */
+export function mergeCatalogMetadata(
+  models,
+  entries = [],
+  platformEntries = [],
+) {
+  const gatewayById = new Map(
+    entries
+      .filter((entry) => isObject(entry))
+      .map((entry) => [entry.id, entry]),
+  );
+  const platformById = new Map(
+    platformEntries
+      .filter((entry) => isObject(entry))
+      .map((entry) => [entry.id, entry]),
+  );
+  const merged = [];
+  for (const id of models) {
+    const gatewayEntry = gatewayById.get(id) ?? null;
+    const platformEntry = platformById.get(id) ?? null;
+    if (!gatewayEntry && !platformEntry) continue;
+
+    const limits = isObject(gatewayEntry?.limits)
+      ? { ...gatewayEntry.limits }
+      : {};
+    if (isObject(platformEntry?.limits))
+      Object.assign(limits, platformEntry.limits);
+
+    const modalities = isObject(gatewayEntry?.modalities)
+      ? { ...gatewayEntry.modalities }
+      : {};
+    if (isObject(platformEntry?.modalities))
+      Object.assign(modalities, platformEntry.modalities);
+
+    let capabilities = isObject(gatewayEntry?.capabilities)
+      ? { ...gatewayEntry.capabilities }
+      : null;
+    if (isObject(platformEntry?.capabilities?.reasoning)) {
+      const reasoning = isObject(capabilities?.reasoning)
+        ? { ...capabilities.reasoning }
+        : {};
+      Object.assign(reasoning, platformEntry.capabilities.reasoning);
+      capabilities = { ...(capabilities || {}), reasoning };
+    }
+
+    const mergedEntry = {
+      id,
+      lifecycle: gatewayEntry?.lifecycle ?? null,
+      limits: Object.keys(limits).length ? limits : null,
+      modalities: Object.keys(modalities).length ? modalities : null,
+      capabilities:
+        capabilities && Object.keys(capabilities).length ? capabilities : null,
+    };
+    if (platformEntry?.cost) mergedEntry.cost = platformEntry.cost;
+    merged.push(mergedEntry);
+  }
+  return merged;
 }
 
 /**

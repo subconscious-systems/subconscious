@@ -2,11 +2,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   fetchGatewayModels,
+  fetchPlatformModelMetadata,
   isAbortError,
   isLiveModelSource,
+  mergeCatalogMetadata,
   normalizeModelIds,
   PUBLIC_MODELS_PATH,
   parseCatalogEntries,
+  parsePlatformCatalogEntries,
   resolveModelCatalog,
 } from '../bin/models.js';
 
@@ -472,6 +475,122 @@ test('parseCatalogEntries keeps only well-formed ids and carries optional fields
       limits: null,
       modalities: null,
       capabilities: { tools: true },
+    },
+  ]);
+});
+
+test('platform model metadata maps published pricing, limits, reasoning and modalities', () => {
+  const entries = parsePlatformCatalogEntries({
+    subconscious: {
+      models: {
+        'subconscious/one': {
+          limit: { context: 1000000, output: 128000 },
+          reasoning: true,
+          modalities: { input: ['text', 'image'] },
+          cost: { input: 0.27, output: 0.9, cache_read: 0.027 },
+        },
+        'subconscious/two': {
+          limit: { context: 5000000, output: 384000 },
+          reasoning: false,
+          modalities: { input: ['text'] },
+          cost: { input: 0.3, output: 1.2 },
+        },
+      },
+    },
+  });
+  assert.deepEqual(entries, [
+    {
+      id: 'subconscious/one',
+      limits: { context_length: 1000000, max_output_tokens: 128000 },
+      modalities: { input: ['text', 'image'] },
+      capabilities: { reasoning: { supported: true } },
+      cost: { input: 0.27, output: 0.9, cache_read: 0.027 },
+    },
+    {
+      id: 'subconscious/two',
+      limits: { context_length: 5000000, max_output_tokens: 384000 },
+      modalities: { input: ['text'] },
+      capabilities: { reasoning: { supported: false } },
+      cost: null,
+    },
+  ]);
+});
+
+test('fetchPlatformModelMetadata reads the models.dev feed with the inference key', async () => {
+  let request;
+  const entries = await fetchPlatformModelMetadata({
+    platformUrl: 'https://platform.example/',
+    apiKey: 'sk-test',
+    fetchImpl: async (url, options) => {
+      request = { url, options };
+      return jsonResponse({
+        subconscious: {
+          models: {
+            'subconscious/one': {
+              limit: { context: 1000000, output: 128000 },
+              reasoning: true,
+              cost: { input: 0.27, output: 0.9, cache_read: 0.027 },
+            },
+          },
+        },
+      });
+    },
+  });
+  assert.equal(
+    request.url,
+    'https://platform.example/api/v1/models?format=models.dev',
+  );
+  assert.equal(request.options.headers.Authorization, 'Bearer sk-test');
+  assert.equal(entries[0].cost.cache_read, 0.027);
+});
+
+test('mergeCatalogMetadata prefers platform fields and keeps gateway fallbacks', () => {
+  const merged = mergeCatalogMetadata(
+    ['subconscious/one', 'subconscious/two'],
+    [
+      {
+        id: 'subconscious/one',
+        lifecycle: { status: 'active' },
+        limits: { context_length: 1000000, max_output_tokens: 128000 },
+        modalities: { input: ['text'], output: ['text'] },
+        capabilities: { reasoning: { supported: false }, tools: true },
+      },
+    ],
+    [
+      {
+        id: 'subconscious/one',
+        limits: { context_length: 2000000 },
+        modalities: { input: ['text', 'image'] },
+        capabilities: { reasoning: { supported: true } },
+        cost: { input: 0.27, output: 0.9, cache_read: 0.027 },
+      },
+      {
+        id: 'subconscious/two',
+        limits: { context_length: 5000000, max_output_tokens: 384000 },
+        modalities: { input: ['text'] },
+        capabilities: { reasoning: { supported: true } },
+        cost: null,
+      },
+    ],
+  );
+  assert.deepEqual(merged, [
+    {
+      id: 'subconscious/one',
+      lifecycle: { status: 'active' },
+      limits: { context_length: 2000000, max_output_tokens: 128000 },
+      modalities: { input: ['text', 'image'], output: ['text'] },
+      capabilities: {
+        reasoning: { supported: true },
+        tools: true,
+      },
+      cost: { input: 0.27, output: 0.9, cache_read: 0.027 },
+    },
+    {
+      id: 'subconscious/two',
+      lifecycle: null,
+      limits: { context_length: 5000000, max_output_tokens: 384000 },
+      modalities: { input: ['text'] },
+      capabilities: { reasoning: { supported: true } },
     },
   ]);
 });
