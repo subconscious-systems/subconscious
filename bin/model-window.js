@@ -120,7 +120,6 @@ const RULES = {
   },
 };
 
-/** Names of the inputs subc derives from the model for this agent. */
 export function modelWindowInputs(agent) {
   return (RULES[agent?.id]?.derive ?? []).map(([name]) => name);
 }
@@ -132,7 +131,6 @@ export function packagedDefault(agent, name) {
   return String(resolveRefs(input.default, staticLookup(agent)));
 }
 
-/** The window the catalog lists for a model, or undefined. */
 export function listedContextLength(model, entries = []) {
   const entry = entries.find((candidate) => candidate?.id === model);
   return positive(entry?.limits?.context_length);
