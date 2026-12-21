@@ -70,15 +70,20 @@ export function compactionPoint(contextLength, replyTokens) {
 /**
  * Claude Code's reply budget: the larger of the launch env's
  * CLAUDE_CODE_MAX_OUTPUT_TOKENS and the value subc read from Claude's
- * settings files, capped where Claude Code caps it.
+ * settings files. Only the settings value is capped where Claude Code caps
+ * it: a caller that sets a larger env value can put that max_tokens on the
+ * wire (bench's proxy sends 262144), so it is honored.
  */
 function claudeReply(env) {
+  const launch = positive(env.CLAUDE_CODE_MAX_OUTPUT_TOKENS);
+  const settings = positive(env.SUBC_CLAUDE_SETTINGS_MAX_OUTPUT_TOKENS);
   const set = [
-    positive(env.CLAUDE_CODE_MAX_OUTPUT_TOKENS),
-    positive(env.SUBC_CLAUDE_SETTINGS_MAX_OUTPUT_TOKENS),
+    launch,
+    settings === undefined
+      ? undefined
+      : Math.min(settings, CLAUDE_MAX_REPLY_TOKENS),
   ].filter((value) => value !== undefined);
-  if (!set.length) return CLAUDE_REPLY_TOKENS;
-  return Math.min(Math.max(...set), CLAUDE_MAX_REPLY_TOKENS);
+  return set.length ? Math.max(...set) : CLAUDE_REPLY_TOKENS;
 }
 
 const piReply = (env) => positive(env.PI_MAX_TOKENS) ?? DEFAULT_REPLY_TOKENS;

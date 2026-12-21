@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { agentById } from '../bin/agent-data.js';
+import { agentById, PACKAGED_MODELS } from '../bin/agent-data.js';
 import { launchPlan, resolveInputs, setupFlags } from '../bin/agent-launch.js';
 import { scriptCommand } from '../bin/agent-spawn.js';
 import {
@@ -63,7 +63,7 @@ const WINDOWS = [
   300_000, 400_000, 500_000, 750_000, 1_000_000, 1_048_576, 1_500_000,
   2_000_000, 2_999_999, 4_000_000, 4_999_999,
 ];
-const REPLIES = [4_096, 16_384, 32_000, 65_536, 128_000];
+const REPLIES = [4_096, 16_384, 32_000, 65_536, 128_000, 262_144];
 const REPLY_INPUT = {
   'claude-code': 'CLAUDE_CODE_MAX_OUTPUT_TOKENS',
   codex: null,
@@ -86,12 +86,14 @@ for (const [id, replyName] of Object.entries(REPLY_INPUT)) {
         const resolved = launchPlan(agent, { env, prompt: undefined }).env;
         const fit = harnessFit(agent, resolved, window);
         const where = `${id} window=${window} reply=${fit.reply}`;
+        if (window >= 500_000) assert.equal(fit.fits, true, where);
+        // A window that cannot hold the reply is reported, so it is warned.
+        if (!fit.fits) continue;
         assert.ok(fit.compactAt > 0, where);
         assert.ok(
           fit.compactAt + fit.reply + MEASURED_GROWTH <= window,
           `${where}: ${fit.compactAt} + ${fit.reply} + ${MEASURED_GROWTH}`,
         );
-        assert.equal(fit.fits, true, where);
       }
     }
   });
@@ -148,10 +150,24 @@ test('Claude Code reads max output tokens from its settings files', async () => 
   // compactionPoint(1M, 64000) = 870,464, plus 20,000 and 13,000.
   assert.equal(fromSettings.CLAUDE_CODE_AUTO_COMPACT_WINDOW, '903464');
   const capped = launchPlan(claude, {
-    env: launchEnv(ONE_M, { CLAUDE_CODE_MAX_OUTPUT_TOKENS: '500000' }),
+    env: launchEnv(ONE_M, { SUBC_CLAUDE_SETTINGS_MAX_OUTPUT_TOKENS: '500000' }),
   }).env;
-  // Claude Code 2.1.311 caps max_tokens at 128,000 for a model it does not know.
+  // A settings value is capped where Claude Code 2.1.311 caps it, 128,000.
   assert.equal(capped.CLAUDE_CODE_AUTO_COMPACT_WINDOW, '839464');
+});
+
+test('a launch env reply budget above 128k is honored, not capped', () => {
+  // bench sets 262144, and its proxy sends that as max_tokens on the wire.
+  const claude = agentById('claude-code');
+  const env = launchPlan(claude, {
+    env: launchEnv(ONE_M, { CLAUDE_CODE_MAX_OUTPUT_TOKENS: '262144' }),
+  }).env;
+  // compactionPoint(1M, 262144) = 672,320, plus 20,000 and 13,000.
+  assert.equal(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, '705320');
+  const fit = harnessFit(claude, env, 1_000_000);
+  assert.equal(fit.reply, 262_144);
+  assert.equal(fit.compactAt, 672_320);
+  assert.ok(fit.compactAt + fit.reply <= 1_048_576 - MEASURED_GROWTH);
 });
 
 test('Pi --max-tokens sets the reply budget the window leaves room for', async () => {
@@ -545,5 +561,35 @@ test('a pinned catalog without metadata reads limits but keeps its ids', async (
     assert.equal(failed.error, null);
   } finally {
     if (previous !== undefined) process.env.SUBC_MODEL_METADATA = previous;
+  }
+});
+
+// In subc's packaged model list, but no catalog we can read lists them
+// (profile key and bench key, 2026-12-21), so their windows are unknown.
+const UNKNOWN_WINDOW_MODELS = [
+  'subconscious/glm-5.2',
+  'subconscious/tim-qwen3.6-27b',
+  'subconscious/deepseek-v4-flash-marathon',
+];
+
+test('every packaged model has a known window or is listed as unknown', () => {
+  for (const model of PACKAGED_MODELS) {
+    const known = packagedContextLength(model) !== undefined;
+    const unknown = UNKNOWN_WINDOW_MODELS.includes(model);
+    assert.ok(
+      known !== unknown,
+      `${model}: add it to model_limits in shared.json, or to UNKNOWN_WINDOW_MODELS`,
+    );
+  }
+  for (const model of UNKNOWN_WINDOW_MODELS) {
+    assert.ok(
+      PACKAGED_MODELS.includes(model),
+      `${model} is no longer packaged`,
+    );
+    const codex = resolveInputs(
+      agentById('codex'),
+      launchEnv(model, { SUBC_MODEL_METADATA: '[]' }),
+    );
+    assert.equal(codex.CODEX_CONTEXT_WINDOW, String(FALLBACK_CONTEXT_LENGTH));
   }
 });
