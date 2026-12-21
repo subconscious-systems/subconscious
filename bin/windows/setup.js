@@ -2,8 +2,9 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { agentById } from '../agent-data.js';
-import { resolveInputs } from '../agent-launch.js';
+import { resolveInputs, setupFlags } from '../agent-launch.js';
 import { modelSupportsVision } from '../model-capabilities.js';
+import { modelWindow } from '../model-window.js';
 import {
   defaults,
   modelIds,
@@ -109,7 +110,7 @@ export async function windowsSetup(
       ...environment,
       ...(options['--model'] ? { MODEL: options['--model'] } : {}),
     },
-    {},
+    setupFlags(agent, argv),
     { strict: false },
   );
   const gatewayUrl = origin(
@@ -281,10 +282,15 @@ export async function windowsSetup(
       path.join(dir, 'subconscious-windows.json'),
     ];
     if (installing) {
-      const context = positiveInteger(
-        options['--context-window'] || value(env, 'PI_CONTEXT_WINDOW'),
-        'context-window',
-      );
+      // --context-window applies to every model; otherwise each model gets
+      // the window subc derived from its own listed context length.
+      const contextFor = (id) =>
+        positiveInteger(
+          options['--context-window'] ||
+            modelWindow(env, 'PI_CONTEXT_WINDOW', id) ||
+            value(env, 'PI_CONTEXT_WINDOW'),
+          'context-window',
+        );
       const maxTokens = positiveInteger(
         options['--max-tokens'] || value(env, 'PI_MAX_TOKENS'),
         'max-tokens',
@@ -296,7 +302,7 @@ export async function windowsSetup(
         headers: { 'x-subconscious-client': 'pi' },
         models: modelIds(env).map((id) => ({
           id,
-          contextWindow: context,
+          contextWindow: contextFor(id),
           maxTokens,
           compat: {
             sendSessionAffinityHeaders: true,

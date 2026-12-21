@@ -11,6 +11,32 @@ subc_model_supports_vision() {
   return 1
 }
 
+# Print input NAME's value for model MODEL:
+#   subc_model_window NAME MODEL
+# subc writes SUBC_MODEL_WINDOWS as one line per model,
+# ID<TAB>NAME=VALUE<TAB>NAME=VALUE..., with the window values derived from
+# that model's listed context length. A name the user set is left out, and
+# then the value is $NAME for every model.
+subc_model_window() {
+  local name="$1" model="$2" line id rest field
+  local tab=$'\t'
+  while IFS= read -r line; do
+    [[ "$line" == *"$tab"* ]] || continue
+    id="${line%%"$tab"*}"
+    [[ "$id" == "$model" ]] || continue
+    rest="${line#*"$tab"}$tab"
+    while [[ -n "$rest" ]]; do
+      field="${rest%%"$tab"*}"
+      rest="${rest#*"$tab"}"
+      if [[ "${field%%=*}" == "$name" ]]; then
+        printf '%s' "${field#*=}"
+        return 0
+      fi
+    done
+  done <<< "${SUBC_MODEL_WINDOWS:-}"
+  printf '%s' "${!name:-}"
+}
+
 # Quote a value for a line of shell source: ' becomes '\''.
 #
 # Credentials reach us from --api-key, a profile, or the environment, and the
@@ -55,7 +81,7 @@ subc_exec() {
   done
   shift
   local limit="${SUBC_TEMPLATE_WORDS:-0}"
-  unset SUBC_TEMPLATE_WORDS SUBC_MODEL_IDS SUBC_VISION_MODELS
+  unset SUBC_TEMPLATE_WORDS SUBC_MODEL_IDS SUBC_VISION_MODELS SUBC_MODEL_WINDOWS
   for word in "$@"; do
     if [[ "$index" -lt "$limit" ]]; then
       for ((i = 0; i < ${#names[@]}; i++)); do

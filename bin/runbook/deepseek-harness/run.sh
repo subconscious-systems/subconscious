@@ -52,7 +52,12 @@ trap cleanup EXIT HUP INT TERM
     if subc_model_supports_vision "$model_id"; then
       printf '%s\n' '            input: [text, image]'
     fi
-    printf "            contextWindow: %s\n" "$CONTEXT_WINDOW"
+    model_window="$(subc_model_window DEEPSEEK_HARNESS_CONTEXT_WINDOW "$model_id")"
+    if [[ ! "$model_window" =~ ^[1-9][0-9]*$ ]]; then
+      echo "error: context window for ${model_id} must be a positive integer" >&2
+      exit 1
+    fi
+    printf "            contextWindow: %s\n" "$model_window"
     printf "            maxTokens: %s\n" "$MAX_TOKENS"
   done <<< "$SUBC_MODEL_IDS"
   printf '%s\n' \

@@ -83,7 +83,7 @@
       "metavar": "N",
       "help": "Override catalog context_window",
       "label": "Context window",
-      "description": "Context window written into the Codex model catalog.",
+      "description": "Context window written into the Codex model catalog. Unset, it follows the model's listed context length; the default holds for a model that lists at least the default.",
       "type": "integer",
       "min": 1
     },
@@ -105,7 +105,7 @@
       "metavar": "N",
       "help": "Override the automatic compaction threshold",
       "label": "Auto-compact token limit",
-      "description": "Codex token threshold that triggers automatic compaction.",
+      "description": "Codex token threshold that triggers automatic compaction. Unset, it follows the model's listed context length; the default holds for a model that lists at least the default.",
       "type": "integer",
       "min": 1
     },
@@ -404,7 +404,7 @@
         "name": "auto_compact_token_limit",
         "value": "${CODEX_AUTO_COMPACT_TOKEN_LIMIT}",
         "verified": true,
-        "note": "Written per model into model_catalog_json. subc does not use the model_auto_compact_token_limit config key.",
+        "note": "Written per model into model_catalog_json; unset, each model gets a value from its own listed context length. subc does not use the model_auto_compact_token_limit config key.",
         "semantics": "trigger",
         "config": "{tmp}/codex-model-catalog.XXXXXX.json"
       }

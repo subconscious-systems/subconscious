@@ -273,6 +273,35 @@ function liveCatalog(models, selectedModel, source, entries = []) {
   };
 }
 
+/**
+ * Descriptions (limits, modalities) for a pinned catalog that inherited
+ * none. The pinned ids stay as given. Compaction windows follow each
+ * model's listed context_length, so a caller that pins the catalog still
+ * needs them. Any failure leaves the entries empty: the launch then uses
+ * the safe fallback window.
+ */
+async function describePinnedModels({
+  baseUrl,
+  apiKey,
+  fetchImpl,
+  timeoutMs,
+  signal,
+}) {
+  try {
+    const discovered = await fetchGatewayCatalog({
+      baseUrl,
+      apiKey,
+      fetchImpl,
+      timeoutMs,
+      signal,
+    });
+    return discovered.canonical ? discovered.entries : [];
+  } catch (error) {
+    if (isAbortError(error) || signal?.aborted) throw error;
+    return [];
+  }
+}
+
 export async function resolveModelCatalog({
   baseUrl,
   apiKey,
@@ -290,17 +319,27 @@ export async function resolveModelCatalog({
   // per-model limits and modalities correct, and without it the pinned ids
   // fall back to the packaged registry.
   const pinned = pinnedModels?.split(/\r?\n/).filter((id) => id.trim());
+  const key = apiKey?.trim() || '';
   if (pinned?.length) {
+    const inherited = catalogEntriesFromMetadata(
+      process.env.SUBC_MODEL_METADATA,
+    );
     return {
       models: normalizeModelIds(pinned, selectedModel),
       defaultModels: normalizeModelIds(pinned, selectedModel),
-      entries: catalogEntriesFromMetadata(process.env.SUBC_MODEL_METADATA),
+      entries: inherited.length
+        ? inherited
+        : await describePinnedModels({
+            baseUrl,
+            apiKey: key,
+            fetchImpl,
+            timeoutMs,
+            signal,
+          }),
       source: 'pinned',
       error: null,
     };
   }
-
-  const key = apiKey?.trim() || '';
 
   if (key) {
     let catalogError;

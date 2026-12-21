@@ -385,18 +385,20 @@ test('fetchGatewayModels cancels while reading a stalled response body', async (
   }
 });
 
-test('a pinned catalog wins over discovery and is never fetched', async () => {
+test('a pinned catalog wins over discovery, even when describing it fails', async () => {
   const catalog = await resolveModelCatalog({
     baseUrl: 'https://gateway.example',
     apiKey: 'key',
     selectedModel: 'subconscious/b',
     pinnedModels: 'subconscious/a\nsubconscious/b\n',
+    // Only the descriptions are fetched; a failure leaves the ids pinned.
     fetchImpl: async () => {
-      throw new Error('a pinned catalog must not fetch');
+      throw new Error('offline');
     },
   });
   assert.equal(catalog.source, 'pinned');
   assert.equal(catalog.error, null);
+  assert.deepEqual(catalog.entries, []);
   assert.deepEqual(catalog.models, ['subconscious/b', 'subconscious/a']);
   assert.equal(isLiveModelSource(catalog.source), false);
 });

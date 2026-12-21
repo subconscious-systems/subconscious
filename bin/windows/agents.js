@@ -113,6 +113,7 @@ export async function runWindowsAgent(agent, argv, dependencies) {
         );
     }
   }
+  dependencies.warnUnlistedWindow?.(agent, model, catalog.entries);
   // Reuse profile/catalog semantics, but use Windows path and environment rules.
   const env = windowsEnv(
     runbookEnv(
@@ -122,6 +123,7 @@ export async function runWindowsAgent(agent, argv, dependencies) {
       catalogProfile,
       agent,
       catalog.models,
+      catalog.entries,
     ),
     {
       PATH: windowsPath(
@@ -144,6 +146,7 @@ export async function runWindowsAgent(agent, argv, dependencies) {
     }
   }
   const spec = await windowsLaunch(agent.id, args, env);
+  dependencies.warnWindowFit?.(agent, spec.env);
   if (spec.command === bin) spec.command = executable;
   // Headless stdout belongs to the agent alone.
   (headless ? console.error : console.log)(

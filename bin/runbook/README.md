@@ -53,7 +53,11 @@ scripts.
 subc starts a runbook as `bash run.sh ARGV...`, where `ARGV` is the agent's
 complete command line. The env already holds every input with its default,
 every `env` entry, `SUBC_MODEL_IDS` (launch model first, then the catalog),
-and `SUBC_VISION_MODELS`. A runbook does its own work, such as writing a
+and `SUBC_VISION_MODELS`. An agent that writes one catalog entry per model
+(Codex, Pi, DeepSeek Harness) also gets `SUBC_MODEL_WINDOWS`: its context
+window and compaction inputs per model, derived from each model's listed
+`limits.context_length`. Read a value with `subc_model_window NAME MODEL`
+from `lib.sh`; a setting the user chose is the same for every model. A runbook does its own work, such as writing a
 temporary file, and ends with `subc_exec` from `lib.sh`, which replaces a
 `{tempFile}` placeholder in the template words and execs the agent. A runbook
 declares no defaults, flags, or argv of its own.

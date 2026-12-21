@@ -97,7 +97,7 @@
       "metavar": "N",
       "help": "Override the Claude auto-compact window",
       "label": "Auto-compact window",
-      "description": "Claude token window before compaction (100000–1000000).",
+      "description": "Claude token window before compaction (100000–1000000). Unset, it follows the model's listed context length; the default holds for a model that lists at least the default.",
       "type": "integer",
       "min": 100000,
       "max": 1000000
@@ -111,7 +111,7 @@
       "metavar": "N",
       "help": "Override the maximum context tokens",
       "label": "Maximum context tokens",
-      "description": "Maximum context advertised to Claude Code.",
+      "description": "Maximum context advertised to Claude Code. Unset, it follows the model's listed context length; the default holds for a model that lists at least the default.",
       "type": "integer",
       "min": 1
     },
@@ -217,7 +217,7 @@
         "name": "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
         "value": "${CLAUDE_CODE_AUTO_COMPACT_WINDOW}",
         "verified": true,
-        "note": "Auto-compaction stays on; subc only moves the window."
+        "note": "Auto-compaction stays on; subc only moves the window. Unset, the window follows the launch model's listed context length."
       },
       "off": {
         "set_by_subc": false,

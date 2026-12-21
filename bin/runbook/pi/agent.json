@@ -81,14 +81,16 @@
     {
       "name": "PI_CONTEXT_WINDOW",
       "default": 5000000,
+      "setup_flag": "--context-window",
       "label": "Context window",
-      "description": "Pi context window used to determine compaction.",
+      "description": "Pi context window used to determine compaction. Unset, it follows the model's listed context length; the default holds for a model that lists at least the default.",
       "type": "integer",
       "min": 1
     },
     {
       "name": "PI_MAX_TOKENS",
       "default": 65536,
+      "setup_flag": "--max-tokens",
       "label": "Maximum output tokens",
       "description": "Maximum output tokens advertised to Pi.",
       "type": "integer",
