@@ -49,6 +49,12 @@ function validateEntry(entry, where, { needsValue = false } = {}) {
     check(isStringList(entry.aliases), where, `${entry.name} aliases`);
   if (entry.flag !== undefined)
     check(/^--[a-z][a-z-]*$/.test(entry.flag), where, `bad flag ${entry.flag}`);
+  if (entry.setup_flag !== undefined)
+    check(
+      /^--[a-z][a-z-]*$/.test(entry.setup_flag),
+      where,
+      `bad setup_flag ${entry.setup_flag}`,
+    );
   if (entry.strict)
     check(isStringList(entry.choices), where, `${entry.name} needs choices`);
 }
@@ -164,6 +170,9 @@ export const PACKAGED_MODELS = Object.freeze(
 export const MODEL_CAPABILITIES = Object.freeze(
   shared.model_capabilities ?? {},
 );
+// Each model's limits.context_length as /v1/models listed it on 2026-12-21,
+// used when the catalog fetch fails. A model not listed here is unknown.
+export const MODEL_LIMITS = Object.freeze(shared.model_limits ?? {});
 export const SHARED_INPUTS = Object.freeze(shared.inputs ?? []);
 
 export const AGENTS = Object.freeze(

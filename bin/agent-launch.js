@@ -94,6 +94,29 @@ function explicitValue(input, env) {
     .find(usable);
 }
 
+/**
+ * Values of the inputs a setup script also takes as its own flags
+ * (`setup_flag`), read from its arguments without removing them, so the
+ * values subc derives agree with what the script writes.
+ */
+export function setupFlags(agent, args = []) {
+  const flags = new Map(
+    agentInputs(agent)
+      .filter((input) => input.setup_flag)
+      .map((input) => [input.setup_flag, input.name]),
+  );
+  const values = {};
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    const equals = arg.startsWith('--') ? arg.indexOf('=') : -1;
+    const name = flags.get(equals > 0 ? arg.slice(0, equals) : arg);
+    if (!name) continue;
+    if (equals > 0) values[name] = arg.slice(equals + 1);
+    else if (i + 1 < args.length) values[name] = args[++i];
+  }
+  return values;
+}
+
 function inputValue(input, env, agent) {
   const own = env[input.name];
   const set = explicitValue(input, env);

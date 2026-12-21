@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   AGENTS,
   agentCommandName,
@@ -16,9 +19,10 @@ import {
   MIN_CLAUDE_CODE_VERSION,
   parseClaudeVersion,
 } from './agent-install.js';
-import { launchPlan, resolveInputs } from './agent-launch.js';
+import { launchPlan, resolveInputs, setupFlags } from './agent-launch.js';
 import { planCommand, runCommand, scriptCommand } from './agent-spawn.js';
 import { getApiKey } from './auth.js';
+import { claudeSourceDir } from './claude-config.js';
 import {
   applyClaudePickerCatalog,
   CLAUDE_PICKER_ENV_DESCRIPTION,
@@ -37,9 +41,13 @@ import {
   separatorIndex,
   takesModelValue,
 } from './headless-args.js';
+import { catalogEntriesFromMetadata } from './model-capabilities.js';
 import {
+  CLAUDE_MAX_REPLY_TOKENS,
+  derivesWindow,
   FALLBACK_CONTEXT_LENGTH,
-  listedContextLength,
+  harnessFit,
+  knownContextLength,
   modelWindowInputs,
   packagedDefault,
 } from './model-window.js';
@@ -359,15 +367,78 @@ export function profileValuesForModel(agent, values = {}) {
 }
 
 /**
- * Warn when the catalog does not list the launch model's window, since
- * compaction then assumes FALLBACK_CONTEXT_LENGTH.
+ * Warn when neither the catalog nor subc's package knows the launch model's
+ * window, since compaction then assumes FALLBACK_CONTEXT_LENGTH.
  */
 export function warnUnlistedWindow(agent, model, entries, log = console.error) {
   if (!modelWindowInputs(agent).length) return;
-  if (listedContextLength(model, entries) !== undefined) return;
+  if (knownContextLength(model, entries) !== undefined) return;
   log(
-    `  ${c.dim}The model catalog lists no context window for ${model}; compaction assumes ${FALLBACK_CONTEXT_LENGTH.toLocaleString('en-US')} tokens.${c.reset}\n`,
+    `  ${c.dim}No context window is known for ${model}; compaction assumes ${FALLBACK_CONTEXT_LENGTH.toLocaleString('en-US')} tokens.${c.reset}\n`,
   );
+}
+
+/**
+ * Warn when the launch model's window cannot hold the harness's compaction
+ * point, its reply budget and the measured growth of one request. A model
+ * that keeps the packaged windows is pruned on the server and is skipped.
+ */
+export function warnWindowFit(agent, env, log = console.error) {
+  if (!modelWindowInputs(agent).length || !env.MODEL) return;
+  const entries = catalogEntriesFromMetadata(env.SUBC_MODEL_METADATA);
+  const context =
+    knownContextLength(env.MODEL, entries) ?? FALLBACK_CONTEXT_LENGTH;
+  if (!derivesWindow(agent, context)) return;
+  const fit = harnessFit(agent, env, context);
+  if (fit.fits) return;
+  log(
+    `  ${c.yellow}The ${context.toLocaleString('en-US')}-token window of ${env.MODEL} cannot hold ${agent.name}'s compaction point plus a ${fit.reply.toLocaleString('en-US')}-token reply. Long sessions may fail; lower the reply budget or pick a larger model.${c.reset}\n`,
+  );
+}
+
+/**
+ * The largest CLAUDE_CODE_MAX_OUTPUT_TOKENS in the env block of Claude
+ * Code's user, project and local settings files, or undefined when none
+ * sets it. A file that exists but cannot be read as JSON could hold any
+ * value, so it counts as Claude Code's maximum. Managed settings are not
+ * read.
+ */
+export function claudeSettingsMaxOutputTokens({
+  env = process.env,
+  home = os.homedir(),
+  cwd = process.cwd(),
+} = {}) {
+  const files = [
+    path.join(claudeSourceDir({ env, home }), 'settings.json'),
+    path.join(cwd, '.claude', 'settings.json'),
+    path.join(cwd, '.claude', 'settings.local.json'),
+  ];
+  const values = [];
+  for (const file of files) {
+    let text;
+    try {
+      text = fs.readFileSync(file, 'utf8');
+    } catch {
+      continue;
+    }
+    let value;
+    try {
+      value = JSON.parse(text)?.env?.CLAUDE_CODE_MAX_OUTPUT_TOKENS;
+    } catch {
+      values.push(CLAUDE_MAX_REPLY_TOKENS);
+      continue;
+    }
+    const number = Number(String(value ?? '').trim());
+    if (Number.isSafeInteger(number) && number > 0) values.push(number);
+  }
+  return values.length ? Math.max(...values) : undefined;
+}
+
+function claudeSettingsReply() {
+  const tokens = claudeSettingsMaxOutputTokens();
+  return tokens === undefined
+    ? {}
+    : { SUBC_CLAUDE_SETTINGS_MAX_OUTPUT_TOKENS: String(tokens) };
 }
 
 /**
@@ -399,6 +470,7 @@ export function runbookEnv(
     MODEL: model,
     SUBCONSCIOUS_MODELS: models.join('\n'),
     SUBC_MODEL_METADATA: JSON.stringify(entries),
+    ...(claude ? claudeSettingsReply() : {}),
     ...(claude
       ? {
           SUBC_CLAUDE_SETTINGS: JSON.stringify(
@@ -509,7 +581,7 @@ async function runRunbookSetup(agent, argv, profile) {
       catalog.defaultModels,
       catalog.entries,
     ),
-    {},
+    setupFlags(agent, rest),
     { strict: false },
   );
   const code = await runCommand(scriptCommand(agent, script, rest, env));
@@ -604,6 +676,7 @@ export async function runAgent(agent, argv, options = {}) {
       selectLaunchModel,
       runbookEnv,
       warnUnlistedWindow,
+      warnWindowFit,
       minimumClaudeVersion: MIN_CLAUDE_CODE_VERSION,
       headless,
       parseClaudeVersion,
@@ -668,5 +741,6 @@ async function launchAgent(agent, argv, profile, headless) {
     ...parts,
     prompt: stdinPrompt ?? parts.prompt,
   });
+  warnWindowFit(agent, plan.env);
   return runCommand(planCommand(agent, plan, binDir));
 }

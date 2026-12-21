@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { agentById } from '../agent-data.js';
-import { resolveInputs } from '../agent-launch.js';
+import { resolveInputs, setupFlags } from '../agent-launch.js';
 import { modelSupportsVision } from '../model-capabilities.js';
 import { modelWindow } from '../model-window.js';
 import {
@@ -110,7 +110,7 @@ export async function windowsSetup(
       ...environment,
       ...(options['--model'] ? { MODEL: options['--model'] } : {}),
     },
-    {},
+    setupFlags(agent, argv),
     { strict: false },
   );
   const gatewayUrl = origin(

@@ -146,6 +146,7 @@ export async function runWindowsAgent(agent, argv, dependencies) {
     }
   }
   const spec = await windowsLaunch(agent.id, args, env);
+  dependencies.warnWindowFit?.(agent, spec.env);
   if (spec.command === bin) spec.command = executable;
   // Headless stdout belongs to the agent alone.
   (headless ? console.error : console.log)(

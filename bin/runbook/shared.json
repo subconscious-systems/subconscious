@@ -19,6 +19,16 @@
     ],
     "baseUrl": "https://api.subconscious.dev"
   },
+  "model_limits": {
+    "subconscious/deepseek-v4.1-flash-1214-marathon": {
+      "context_length": 5000000
+    },
+    "subconscious/deepseek-v4.1-flash-1214": { "context_length": 1000000 },
+    "subconscious/deepseek-v4.1-flash-marathon": { "context_length": 5000000 },
+    "subconscious/deepseek-v4.1-flash-1017": { "context_length": 1000000 },
+    "subconscious/inkling-2-small-marathon": { "context_length": 5000000 },
+    "subconscious/inkling-2-small": { "context_length": 1000000 }
+  },
   "model_capabilities": {
     "subconscious/deepseek-v4.1-flash-marathon": { "vision": true }
   },

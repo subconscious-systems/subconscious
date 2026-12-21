@@ -4,12 +4,21 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { agentById } from '../bin/agent-data.js';
-import { launchPlan, resolveInputs } from '../bin/agent-launch.js';
-import { profileValuesForModel, warnUnlistedWindow } from '../bin/agents.js';
+import { launchPlan, resolveInputs, setupFlags } from '../bin/agent-launch.js';
+import { scriptCommand } from '../bin/agent-spawn.js';
+import {
+  claudeSettingsMaxOutputTokens,
+  profileValuesForModel,
+  warnUnlistedWindow,
+  warnWindowFit,
+} from '../bin/agents.js';
 import {
   compactionPoint,
   FALLBACK_CONTEXT_LENGTH,
+  harnessFit,
+  MEASURED_GROWTH,
   modelWindow,
+  packagedContextLength,
 } from '../bin/model-window.js';
 import { resolveModelCatalog } from '../bin/models.js';
 import { windowsLaunch } from '../bin/windows/launch.js';
@@ -43,8 +52,156 @@ test('the compaction point leaves room for the reply and growth', () => {
   assert.equal(compactionPoint(5_000_000, 65_536), 4_500_000);
   assert.equal(compactionPoint(1_000_000, 65_536), 868_928);
   assert.equal(compactionPoint(1_000_000, 32_000), 900_000);
-  // A tiny window never compacts below half of it.
-  assert.equal(compactionPoint(100_000, 32_000), 50_000);
+  // A small window settles for the largest growth bench measured, and the
+  // reply still fits: 200,000 - 128,000 - 23,655.
+  assert.equal(MEASURED_GROWTH, 23_655);
+  assert.equal(compactionPoint(200_000, 128_000), 48_345);
+  assert.equal(compactionPoint(100_000, 32_000), 44_345);
+});
+
+const WINDOWS = [
+  300_000, 400_000, 500_000, 750_000, 1_000_000, 1_048_576, 1_500_000,
+  2_000_000, 2_999_999, 4_000_000, 4_999_999,
+];
+const REPLIES = [4_096, 16_384, 32_000, 65_536, 128_000];
+const REPLY_INPUT = {
+  'claude-code': 'CLAUDE_CODE_MAX_OUTPUT_TOKENS',
+  codex: null,
+  pi: 'PI_MAX_TOKENS',
+  'deepseek-harness': 'DEEPSEEK_HARNESS_MAX_TOKENS',
+};
+
+for (const [id, replyName] of Object.entries(REPLY_INPUT)) {
+  test(`${id}: compaction point + reply + measured growth fits every window`, () => {
+    const agent = agentById(id);
+    for (const window of WINDOWS) {
+      for (const reply of replyName ? REPLIES : [undefined]) {
+        const model = 'subconscious/sized';
+        const env = launchEnv(model, {
+          SUBC_MODEL_METADATA: JSON.stringify([
+            { id: model, limits: { context_length: window } },
+          ]),
+          ...(replyName ? { [replyName]: String(reply) } : {}),
+        });
+        const resolved = launchPlan(agent, { env, prompt: undefined }).env;
+        const fit = harnessFit(agent, resolved, window);
+        const where = `${id} window=${window} reply=${fit.reply}`;
+        assert.ok(fit.compactAt > 0, where);
+        assert.ok(
+          fit.compactAt + fit.reply + MEASURED_GROWTH <= window,
+          `${where}: ${fit.compactAt} + ${fit.reply} + ${MEASURED_GROWTH}`,
+        );
+        assert.equal(fit.fits, true, where);
+      }
+    }
+  });
+}
+
+test('a window too small for the reply is reported and warned about', () => {
+  const claude = agentById('claude-code');
+  const model = 'subconscious/tiny';
+  const env = launchEnv(model, {
+    CLAUDE_CODE_MAX_OUTPUT_TOKENS: '128000',
+    SUBC_MODEL_METADATA: JSON.stringify([
+      { id: model, limits: { context_length: 150_000 } },
+    ]),
+  });
+  const resolved = launchPlan(claude, { env }).env;
+  assert.equal(harnessFit(claude, resolved, 150_000).fits, false);
+  const lines = [];
+  warnWindowFit(claude, resolved, (line) => lines.push(line));
+  assert.match(lines.join(''), /150,000-token window of subconscious\/tiny/);
+  const fine = [];
+  warnWindowFit(
+    claude,
+    launchPlan(claude, { env: launchEnv(ONE_M) }).env,
+    (line) => fine.push(line),
+  );
+  assert.deepEqual(fine, []);
+});
+
+test('Claude Code reads max output tokens from its settings files', async () => {
+  const home = path.join(testDir, 'claude-home');
+  const project = path.join(testDir, 'claude-project');
+  await fs.mkdir(path.join(home, '.claude'), { recursive: true });
+  await fs.mkdir(path.join(project, '.claude'), { recursive: true });
+  const options = { env: {}, home, cwd: project };
+  assert.equal(claudeSettingsMaxOutputTokens(options), undefined);
+  await fs.writeFile(
+    path.join(home, '.claude', 'settings.json'),
+    JSON.stringify({ env: { CLAUDE_CODE_MAX_OUTPUT_TOKENS: '64000' } }),
+  );
+  await fs.writeFile(
+    path.join(project, '.claude', 'settings.local.json'),
+    JSON.stringify({ env: { CLAUDE_CODE_MAX_OUTPUT_TOKENS: '96000' } }),
+  );
+  // The largest value wins: subc cannot tell which file Claude Code reads last.
+  assert.equal(claudeSettingsMaxOutputTokens(options), 96_000);
+  await fs.writeFile(path.join(project, '.claude', 'settings.json'), '{oops');
+  // An unreadable file could hold any value, so assume Claude Code's maximum.
+  assert.equal(claudeSettingsMaxOutputTokens(options), 128_000);
+
+  const claude = agentById('claude-code');
+  const fromSettings = launchPlan(claude, {
+    env: launchEnv(ONE_M, { SUBC_CLAUDE_SETTINGS_MAX_OUTPUT_TOKENS: '64000' }),
+  }).env;
+  // compactionPoint(1M, 64000) = 870,464, plus 20,000 and 13,000.
+  assert.equal(fromSettings.CLAUDE_CODE_AUTO_COMPACT_WINDOW, '903464');
+  const capped = launchPlan(claude, {
+    env: launchEnv(ONE_M, { CLAUDE_CODE_MAX_OUTPUT_TOKENS: '500000' }),
+  }).env;
+  // Claude Code 2.1.311 caps max_tokens at 128,000 for a model it does not know.
+  assert.equal(capped.CLAUDE_CODE_AUTO_COMPACT_WINDOW, '839464');
+});
+
+test('Pi --max-tokens sets the reply budget the window leaves room for', async () => {
+  const pi = agentById('pi');
+  const flags = setupFlags(pi, ['install', '--max-tokens', '131072']);
+  assert.deepEqual(flags, { PI_MAX_TOKENS: '131072' });
+  assert.deepEqual(setupFlags(pi, ['--context-window=700000']), {
+    PI_CONTEXT_WINDOW: '700000',
+  });
+  const resolved = resolveInputs(pi, launchEnv(MARATHON), flags);
+  // compactionPoint(1M, 131072) = 803,392, plus Pi's 16,384 reserve.
+  assert.equal(modelWindow(resolved, 'PI_CONTEXT_WINDOW', ONE_M), '819776');
+
+  const piDir = path.join(testDir, 'pi-max-tokens');
+  const args = ['install', '--max-tokens', '131072'];
+  const command = scriptCommand(
+    pi,
+    pi.runbook.setup_script,
+    args,
+    resolveInputs(
+      pi,
+      { ...process.env, ...launchEnv(MARATHON), PI_CODING_AGENT_DIR: piDir },
+      setupFlags(pi, args),
+    ),
+  );
+  const result = runSync(command);
+  assert.equal(result.status, 0, result.stderr);
+  const config = JSON.parse(
+    await fs.readFile(path.join(piDir, 'models.json'), 'utf8'),
+  );
+  const byId = Object.fromEntries(
+    config.providers.subconscious.models.map((m) => [m.id, m]),
+  );
+  assert.equal(byId[ONE_M].contextWindow, 819_776);
+  assert.equal(byId[ONE_M].maxTokens, 131_072);
+
+  const winDir = path.join(testDir, 'pi-max-tokens-win');
+  await windowsSetup(
+    'pi',
+    'install',
+    ['--max-tokens', '131072'],
+    { ...launchEnv(MARATHON), HOME: testDir, PI_CODING_AGENT_DIR: winDir },
+    { log: () => {} },
+  );
+  const win = JSON.parse(
+    await fs.readFile(path.join(winDir, 'models.json'), 'utf8'),
+  );
+  const winOneM = win.providers.subconscious.models.find((m) => m.id === ONE_M);
+  assert.equal(winOneM.contextWindow, 819_776);
+  assert.equal(winOneM.maxTokens, 131_072);
 });
 
 test('Claude Code keeps its packaged windows on a 5M model', () => {
@@ -81,15 +238,37 @@ test('Claude Code keeps the auto-compact window inside its accepted range', () =
 
 test('an unlisted model takes the smaller fallback window', () => {
   const claude = agentById('claude-code');
-  const codex = agentById('codex');
   assert.equal(FALLBACK_CONTEXT_LENGTH, 1_000_000);
   const env = launchPlan(claude, { env: launchEnv(UNLISTED) }).env;
   assert.equal(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, '933000');
-  const noMetadata = resolveInputs(
-    codex,
-    launchEnv(MARATHON, { SUBC_MODEL_METADATA: '[]' }),
+  assert.equal(env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, '1000000');
+});
+
+test('a failed catalog fetch keeps the packaged windows of known models', () => {
+  // packagedCatalog returns no entries when /v1/models fails.
+  const failed = { SUBC_MODEL_METADATA: '[]' };
+  const codex = resolveInputs(agentById('codex'), launchEnv(MARATHON, failed));
+  assert.equal(codex.CODEX_CONTEXT_WINDOW, '5000000');
+  assert.equal(codex.CODEX_AUTO_COMPACT_TOKEN_LIMIT, '4500000');
+  assert.equal(
+    modelWindow(codex, 'CODEX_AUTO_COMPACT_TOKEN_LIMIT', ONE_M),
+    '868928',
   );
-  assert.equal(noMetadata.CODEX_AUTO_COMPACT_TOKEN_LIMIT, '868928');
+  const pi = resolveInputs(agentById('pi'), launchEnv(MARATHON, failed));
+  assert.equal(pi.PI_CONTEXT_WINDOW, '5000000');
+  const dsh = resolveInputs(
+    agentById('deepseek-harness'),
+    launchEnv(MARATHON, failed),
+  );
+  assert.equal(dsh.DEEPSEEK_HARNESS_CONTEXT_WINDOW, '5000000');
+  const claude = launchPlan(agentById('claude-code'), {
+    env: launchEnv(MARATHON, failed),
+  }).env;
+  assert.equal(claude.CLAUDE_CODE_AUTO_COMPACT_WINDOW, '1000000');
+  assert.equal(claude.CLAUDE_CODE_MAX_CONTEXT_TOKENS, '3000000');
+  assert.equal(packagedContextLength(MARATHON), 5_000_000);
+  assert.equal(packagedContextLength(ONE_M), 1_000_000);
+  assert.equal(packagedContextLength(UNLISTED), undefined);
 });
 
 test('a value the user sets wins over the model, from env, alias or flag', () => {
@@ -143,19 +322,19 @@ test('profile values that still hold the template default follow the model', () 
   });
 });
 
-test('the launch warns when the catalog lists no window for the model', () => {
+test('the launch warns only for a model it knows no window for', () => {
   const claude = agentById('claude-code');
   const lines = [];
-  warnUnlistedWindow(claude, ONE_M, ENTRIES, (line) => lines.push(line));
-  assert.deepEqual(lines, []);
-  warnUnlistedWindow(claude, UNLISTED, ENTRIES, (line) => lines.push(line));
+  const log = (line) => lines.push(line);
+  warnUnlistedWindow(claude, ONE_M, ENTRIES, log);
+  warnUnlistedWindow(claude, MARATHON, [], log);
+  assert.deepEqual(lines, [], 'a packaged window needs no warning');
+  warnUnlistedWindow(claude, UNLISTED, ENTRIES, log);
   assert.match(
     lines.join(''),
-    /lists no context window for subconscious\/unlisted; compaction assumes 1,000,000 tokens/,
+    /No context window is known for subconscious\/unlisted; compaction assumes 1,000,000 tokens/,
   );
-  warnUnlistedWindow(agentById('opencode'), UNLISTED, [], (line) =>
-    lines.push(line),
-  );
+  warnUnlistedWindow(agentById('opencode'), UNLISTED, [], log);
   assert.equal(lines.length, 1, 'OpenCode sets its own limits per model');
 });
 

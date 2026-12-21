@@ -1,4 +1,9 @@
-import { agentInputs, resolveRefs, staticLookup } from './agent-data.js';
+import {
+  agentInputs,
+  MODEL_LIMITS,
+  resolveRefs,
+  staticLookup,
+} from './agent-data.js';
 import { catalogEntriesFromMetadata } from './model-capabilities.js';
 
 /**
@@ -12,17 +17,21 @@ import { catalogEntriesFromMetadata } from './model-capabilities.js';
  * marathon models list 5,000,000) keeps the packaged defaults.
  */
 
-/** Assumed when the catalog does not list the model's window. */
+/** Assumed for a model that neither the catalog nor subc's package lists. */
 export const FALLBACK_CONTEXT_LENGTH = 1_000_000;
 /** Tokens the context may grow between two compaction checks. */
 export const GROWTH_HEADROOM = 65_536;
+/** The largest growth in one request that bench measured. */
+export const MEASURED_GROWTH = 23_655;
 const COMPACT_FRACTION = 0.9;
 /** Reply budget assumed for a harness whose max_tokens is not known. */
 const DEFAULT_REPLY_TOKENS = 65_536;
 // Claude Code 2.1.311 sends max_tokens 32000 to a model it does not know
-// (`qk=32000` in Wfe), and compacts at window - min(maxOutput, 20000) - 13000
+// (`qk=32000` in Wfe), caps CLAUDE_CODE_MAX_OUTPUT_TOKENS at 128000 for it
+// (`vK=128000`), and compacts at window - min(maxOutput, 20000) - 13000
 // (UQ and iQ). 2.1.153 uses the same buffers (c6H, iD4=20000).
 const CLAUDE_REPLY_TOKENS = 32_000;
+export const CLAUDE_MAX_REPLY_TOKENS = 128_000;
 const CLAUDE_SUMMARY_BUFFER = 20_000;
 const CLAUDE_COMPACT_BUFFER = 13_000;
 // pi-coding-agent 0.73.1 compacts when context > contextWindow - 16384
@@ -40,21 +49,42 @@ const positive = (value) => {
 /**
  * The input-token count at which a harness should compact: 90% of the
  * window, and never closer to the window than the reply budget plus the
- * growth headroom. Half the window is the floor for very small windows.
+ * growth headroom. When that is below half the window, a small window
+ * settles for the measured growth instead, still at most half the window.
+ * The result plus the reply plus MEASURED_GROWTH never passes the window;
+ * it is zero or less when even that cannot fit.
  */
 export function compactionPoint(contextLength, replyTokens) {
+  const preferred = Math.min(
+    Math.floor(contextLength * COMPACT_FRACTION),
+    contextLength - replyTokens - GROWTH_HEADROOM,
+  );
+  const half = Math.floor(contextLength / 2);
+  if (preferred >= half) return preferred;
   return Math.max(
-    Math.floor(contextLength / 2),
-    Math.min(
-      Math.floor(contextLength * COMPACT_FRACTION),
-      contextLength - replyTokens - GROWTH_HEADROOM,
-    ),
+    preferred,
+    Math.min(half, contextLength - replyTokens - MEASURED_GROWTH),
   );
 }
 
+/**
+ * Claude Code's reply budget: the larger of the launch env's
+ * CLAUDE_CODE_MAX_OUTPUT_TOKENS and the value subc read from Claude's
+ * settings files, capped where Claude Code caps it.
+ */
 function claudeReply(env) {
-  return positive(env.CLAUDE_CODE_MAX_OUTPUT_TOKENS) ?? CLAUDE_REPLY_TOKENS;
+  const set = [
+    positive(env.CLAUDE_CODE_MAX_OUTPUT_TOKENS),
+    positive(env.SUBC_CLAUDE_SETTINGS_MAX_OUTPUT_TOKENS),
+  ].filter((value) => value !== undefined);
+  if (!set.length) return CLAUDE_REPLY_TOKENS;
+  return Math.min(Math.max(...set), CLAUDE_MAX_REPLY_TOKENS);
 }
+
+const piReply = (env) => positive(env.PI_MAX_TOKENS) ?? DEFAULT_REPLY_TOKENS;
+const dshReply = (env) =>
+  positive(env.DEEPSEEK_HARNESS_MAX_TOKENS) ?? DEFAULT_REPLY_TOKENS;
+const number = (value) => positive(value) ?? 0;
 
 /**
  * Per agent: the input whose packaged default is the window it was tuned
@@ -65,6 +95,14 @@ const RULES = {
   'claude-code': {
     anchor: 'CLAUDE_CODE_MAX_CONTEXT_TOKENS',
     perModel: false,
+    reply: claudeReply,
+    compactsAt: (env) =>
+      Math.min(
+        number(env.CLAUDE_CODE_MAX_CONTEXT_TOKENS),
+        number(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW),
+      ) -
+      Math.min(claudeReply(env), CLAUDE_SUMMARY_BUFFER) -
+      CLAUDE_COMPACT_BUFFER,
     derive: [
       ['CLAUDE_CODE_MAX_CONTEXT_TOKENS', (context) => context],
       [
@@ -83,6 +121,10 @@ const RULES = {
   codex: {
     anchor: 'CODEX_CONTEXT_WINDOW',
     perModel: true,
+    // UNVERIFIED: no max_output_tokens was found in Codex's requests, so the
+    // shared reply budget is assumed.
+    reply: () => DEFAULT_REPLY_TOKENS,
+    compactsAt: (env) => number(env.CODEX_AUTO_COMPACT_TOKEN_LIMIT),
     derive: [
       ['CODEX_CONTEXT_WINDOW', (context) => context],
       ['CODEX_MAX_CONTEXT_WINDOW', (_, env) => env.CODEX_CONTEXT_WINDOW],
@@ -100,14 +142,13 @@ const RULES = {
   pi: {
     anchor: 'PI_CONTEXT_WINDOW',
     perModel: true,
+    reply: piReply,
+    compactsAt: (env) => number(env.PI_CONTEXT_WINDOW) - PI_RESERVE_TOKENS,
     derive: [
       [
         'PI_CONTEXT_WINDOW',
         (context, env) =>
-          compactionPoint(
-            context,
-            positive(env.PI_MAX_TOKENS) ?? DEFAULT_REPLY_TOKENS,
-          ) + PI_RESERVE_TOKENS,
+          compactionPoint(context, piReply(env)) + PI_RESERVE_TOKENS,
       ],
     ],
   },
@@ -116,6 +157,14 @@ const RULES = {
     // 65536) (thresholdRatio, headroomTokens), so it needs the real window.
     anchor: 'DEEPSEEK_HARNESS_CONTEXT_WINDOW',
     perModel: true,
+    reply: dshReply,
+    compactsAt: (env) => {
+      const window = number(env.DEEPSEEK_HARNESS_CONTEXT_WINDOW);
+      return Math.min(
+        Math.floor(window * 0.8),
+        window - dshReply(env) - GROWTH_HEADROOM,
+      );
+    },
     derive: [['DEEPSEEK_HARNESS_CONTEXT_WINDOW', (context) => context]],
   },
 };
@@ -136,6 +185,41 @@ export function listedContextLength(model, entries = []) {
   return positive(entry?.limits?.context_length);
 }
 
+/** The window subc packages for a known model, for when the fetch fails. */
+export function packagedContextLength(model) {
+  return Object.hasOwn(MODEL_LIMITS, model)
+    ? positive(MODEL_LIMITS[model].context_length)
+    : undefined;
+}
+
+/** The catalog's window, else the packaged one, else undefined. */
+export function knownContextLength(model, entries = []) {
+  return listedContextLength(model, entries) ?? packagedContextLength(model);
+}
+
+/** True when the model's window is below what the agent was tuned for. */
+export function derivesWindow(agent, context) {
+  const rule = RULES[agent?.id];
+  if (!rule) return false;
+  const tuned = positive(packagedDefault(agent, rule.anchor));
+  return tuned === undefined || context < tuned;
+}
+
+/**
+ * Where the harness compacts with these resolved values, the reply budget
+ * it sends, and whether both plus MEASURED_GROWTH fit in `context`.
+ */
+export function harnessFit(agent, env, context) {
+  const rule = RULES[agent.id];
+  const compactAt = rule.compactsAt(env);
+  const reply = rule.reply(env);
+  return {
+    compactAt,
+    reply,
+    fits: compactAt > 0 && compactAt + reply + MEASURED_GROWTH <= context,
+  };
+}
+
 function clamp(agent, name, value) {
   const input = agentInputs(agent).find((entry) => entry.name === name);
   let number = Math.floor(Number(value));
@@ -151,10 +235,8 @@ function clamp(agent, name, value) {
 export function modelWindowValues(agent, env, model, entries, explicit) {
   const rule = RULES[agent.id];
   if (!rule) return {};
-  const context =
-    listedContextLength(model, entries) ?? FALLBACK_CONTEXT_LENGTH;
-  const tuned = positive(packagedDefault(agent, rule.anchor));
-  const keepDefaults = tuned !== undefined && context >= tuned;
+  const context = knownContextLength(model, entries) ?? FALLBACK_CONTEXT_LENGTH;
+  const keepDefaults = !derivesWindow(agent, context);
   const view = { ...env };
   const values = {};
   for (const [name, derive] of rule.derive) {
