@@ -38,6 +38,12 @@ import {
   takesModelValue,
 } from './headless-args.js';
 import {
+  FALLBACK_CONTEXT_LENGTH,
+  listedContextLength,
+  modelWindowInputs,
+  packagedDefault,
+} from './model-window.js';
+import {
   isLiveModelSource,
   PUBLIC_CATALOG_FALLBACK_MESSAGE,
   resolveModelCatalog,
@@ -334,6 +340,37 @@ export const RUNBOOK_ENV_DESCRIPTION = Object.freeze({
 });
 
 /**
+ * Profile values without the model-window settings that still hold the
+ * packaged default. Profiles are written from a template that holds those
+ * defaults, so such a value is not a choice: the launch derives it from the
+ * model instead. A changed value, or one in the process env, still wins.
+ */
+export function profileValuesForModel(agent, values = {}) {
+  const template = new Set(
+    modelWindowInputs(agent).filter(
+      (name) =>
+        values[name] !== undefined &&
+        String(values[name]).trim() === packagedDefault(agent, name),
+    ),
+  );
+  return Object.fromEntries(
+    Object.entries(values).filter(([name]) => !template.has(name)),
+  );
+}
+
+/**
+ * Warn when the catalog does not list the launch model's window, since
+ * compaction then assumes FALLBACK_CONTEXT_LENGTH.
+ */
+export function warnUnlistedWindow(agent, model, entries, log = console.error) {
+  if (!modelWindowInputs(agent).length) return;
+  if (listedContextLength(model, entries) !== undefined) return;
+  log(
+    `  ${c.dim}The model catalog lists no context window for ${model}; compaction assumes ${FALLBACK_CONTEXT_LENGTH.toLocaleString('en-US')} tokens.${c.reset}\n`,
+  );
+}
+
+/**
  * The env every launch and setup starts from: profile values, then the
  * caller's env, then the resolved gateway, key, model, and catalog. Claude
  * Code also gets its model picker, kept inside the live catalog.
@@ -354,7 +391,7 @@ export function runbookEnv(
   const picker = claude ? claudeModelPickerEnv(model, models) : {};
   const env = {
     ...picker,
-    ...(profile?.values || {}),
+    ...profileValuesForModel(agent, profile?.values),
     ...process.env,
     GATEWAY_URL: ctx.baseUrl,
     API_KEY: apiKey,
@@ -566,6 +603,7 @@ export async function runAgent(agent, argv, options = {}) {
       resolvedModelsForLaunch,
       selectLaunchModel,
       runbookEnv,
+      warnUnlistedWindow,
       minimumClaudeVersion: MIN_CLAUDE_CODE_VERSION,
       headless,
       parseClaudeVersion,
@@ -608,6 +646,7 @@ async function launchAgent(agent, argv, profile, headless) {
     );
   }
 
+  warnUnlistedWindow(agent, model, catalog.entries);
   // Headless stdout belongs to the harness alone.
   (headless ? console.error : console.log)(
     `  ${c.dim}Launching ${c.reset}${c.bold}${agent.name}${c.reset} ${c.dim}on Subconscious ${c.reset}${c.dim}(${model})${c.reset}\n`,

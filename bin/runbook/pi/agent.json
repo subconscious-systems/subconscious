@@ -82,7 +82,7 @@
       "name": "PI_CONTEXT_WINDOW",
       "default": 5000000,
       "label": "Context window",
-      "description": "Pi context window used to determine compaction.",
+      "description": "Pi context window used to determine compaction. Unset, it follows the model's listed context length; the default holds for a model that lists at least the default.",
       "type": "integer",
       "min": 1
     },

@@ -3,6 +3,7 @@ import {
   guardCodexPassthroughArgs,
   snapshotExcludeUnion,
 } from './codex-env-policy.js';
+import { applyModelWindows } from './model-window.js';
 import { openCodeConfigFromEnv } from './opencode-provider.js';
 import { isUnsetSetting } from './profiles.js';
 
@@ -84,13 +85,19 @@ export function takeFlags(agent, args, { skip = [] } = {}) {
   return { values, rest };
 }
 
-function inputValue(input, env, agent) {
-  const own = env[input.name];
+/** The input's own or alias value when one is set, else undefined. */
+function explicitValue(input, env) {
   const usable = (value) =>
     present(value) && !(input.unset_words && isUnsetSetting(value));
-  if (usable(own)) return own;
-  const alias = (input.aliases || []).map((name) => env[name]).find(usable);
-  if (alias !== undefined) return alias;
+  return [input.name, ...(input.aliases || [])]
+    .map((name) => env[name])
+    .find(usable);
+}
+
+function inputValue(input, env, agent) {
+  const own = env[input.name];
+  const set = explicitValue(input, env);
+  if (set !== undefined) return set;
   if (own === '' && input.keep_empty) return own;
   if (input.default === undefined) return own;
   return render(input.default, agent, env);
@@ -108,12 +115,23 @@ export function resolveInputs(
   flagged = {},
   { strict = true } = {},
 ) {
-  const resolved = { ...env, ...flagged };
+  const unresolved = { ...env, ...flagged };
+  const explicit = new Set(
+    agentInputs(agent)
+      .filter(
+        (input) =>
+          input.name in flagged ||
+          explicitValue(input, unresolved) !== undefined,
+      )
+      .map((input) => input.name),
+  );
+  const filled = { ...unresolved };
   for (const input of agentInputs(agent)) {
     if (input.name in flagged) continue;
-    const value = inputValue(input, resolved, agent);
-    if (value !== undefined) resolved[input.name] = String(value);
+    const value = inputValue(input, filled, agent);
+    if (value !== undefined) filled[input.name] = String(value);
   }
+  const resolved = applyModelWindows(agent, filled, explicit);
   for (const input of agentInputs(agent)) {
     if (!strict) continue;
     const source =

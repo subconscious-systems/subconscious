@@ -53,6 +53,7 @@ COMMAND="install"
 GATEWAY_URL="${GATEWAY_URL:-}"
 API_KEY="${PI_API_KEY:-${API_KEY:-}}"
 CONTEXT_WINDOW="${PI_CONTEXT_WINDOW:-}"
+CONTEXT_WINDOW_FLAG=""
 MAX_TOKENS="${PI_MAX_TOKENS:-}"
 
 usage() {
@@ -86,6 +87,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     --context-window)
       CONTEXT_WINDOW="${2:-}"
+      CONTEXT_WINDOW_FLAG=1
       shift 2
       ;;
     --max-tokens)
@@ -110,7 +112,13 @@ while IFS= read -r model_id; do
   if subc_model_supports_vision "$model_id"; then
     vision_fields=',"input":["text","image"]'
   fi
-  model_json="{\"id\":\"${model_id}\",\"contextWindow\":${CONTEXT_WINDOW},\"maxTokens\":${MAX_TOKENS},\"compat\":{\"sendSessionAffinityHeaders\":true,\"sessionAffinityFormat\":\"openai-nosession\"}${vision_fields}}"
+  # --context-window applies to every model; otherwise each model gets the
+  # window subc derived from its own listed context length.
+  model_window="$CONTEXT_WINDOW"
+  if [[ -z "$CONTEXT_WINDOW_FLAG" ]]; then
+    model_window="$(subc_model_window PI_CONTEXT_WINDOW "$model_id")"
+  fi
+  model_json="{\"id\":\"${model_id}\",\"contextWindow\":${model_window},\"maxTokens\":${MAX_TOKENS},\"compat\":{\"sendSessionAffinityHeaders\":true,\"sessionAffinityFormat\":\"openai-nosession\"}${vision_fields}}"
   if [[ -n "$MODEL_ENTRIES_JSON" ]]; then
     MODEL_ENTRIES_JSON="${MODEL_ENTRIES_JSON},${model_json}"
   else

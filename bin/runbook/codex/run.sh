@@ -90,6 +90,7 @@ unset SUBC_CODEX_SNAPSHOT_OFF SUBC_CODEX_USER_EXCLUDES
 
 write_model_catalog() {
   local catalog_file="$1" model_id vision_fields index=0 multi_agent_json="null"
+  local context_window max_context_window compact_limit
   if [[ -n "$CODEX_MULTI_AGENT_VERSION" ]]; then
     multi_agent_json="\"${CODEX_MULTI_AGENT_VERSION}\""
   fi
@@ -106,14 +107,17 @@ write_model_catalog() {
       if [[ "$index" -gt 0 ]]; then
         printf ',\n'
       fi
+      context_window="$(subc_model_window CODEX_CONTEXT_WINDOW "$model_id")"
+      max_context_window="$(subc_model_window CODEX_MAX_CONTEXT_WINDOW "$model_id")"
+      compact_limit="$(subc_model_window CODEX_AUTO_COMPACT_TOKEN_LIMIT "$model_id")"
       cat <<EOF
     {
       "slug": "${model_id}",
       "display_name": "${model_id}",
       "description": "Subconscious API Gateway model ${model_id}",
-      "context_window": ${CODEX_CONTEXT_WINDOW},
-      "max_context_window": ${CODEX_MAX_CONTEXT_WINDOW},
-      "auto_compact_token_limit": ${CODEX_AUTO_COMPACT_TOKEN_LIMIT},
+      "context_window": ${context_window},
+      "max_context_window": ${max_context_window},
+      "auto_compact_token_limit": ${compact_limit},
       "effective_context_window_percent": 95,
       "supported_reasoning_levels": [
         { "effort": "none", "description": "No additional reasoning" },

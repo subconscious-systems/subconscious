@@ -62,7 +62,7 @@
       "name": "DEEPSEEK_HARNESS_CONTEXT_WINDOW",
       "default": 5000000,
       "label": "Context window",
-      "description": "Context capacity advertised to DeepSeek Harness.",
+      "description": "Context capacity advertised to DeepSeek Harness. Unset, it follows the model's listed context length; the default holds for a model that lists at least the default.",
       "type": "integer",
       "min": 1
     },

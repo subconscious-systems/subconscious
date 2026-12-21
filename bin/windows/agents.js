@@ -113,6 +113,7 @@ export async function runWindowsAgent(agent, argv, dependencies) {
         );
     }
   }
+  dependencies.warnUnlistedWindow?.(agent, model, catalog.entries);
   // Reuse profile/catalog semantics, but use Windows path and environment rules.
   const env = windowsEnv(
     runbookEnv(
@@ -122,6 +123,7 @@ export async function runWindowsAgent(agent, argv, dependencies) {
       catalogProfile,
       agent,
       catalog.models,
+      catalog.entries,
     ),
     {
       PATH: windowsPath(

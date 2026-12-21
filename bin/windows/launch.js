@@ -20,6 +20,7 @@ import {
 } from '../codex-env-policy.js';
 import { modelIds, positiveInteger } from '../launch-values.js';
 import { modelSupportsVision } from '../model-capabilities.js';
+import { modelWindow } from '../model-window.js';
 import { defaults, origin, value, writeJson } from './common.js';
 import { readWindowsVersion } from './process.js';
 
@@ -73,15 +74,26 @@ function plannedLaunch(agent, argv, env) {
   return { command: plan.argv[0], args: plan.argv.slice(1), env: plan.env };
 }
 
-function codexCatalog(env, context, maxContext, compact) {
+// Each model gets the windows subc derived from its own listed context length.
+function codexCatalog(env) {
+  const number = (name, id, flag) =>
+    positiveInteger(modelWindow(env, name, id), flag);
   return {
     models: modelIds(env).map((id) => ({
       slug: id,
       display_name: id,
       description: `Subconscious model ${id}`,
-      context_window: context,
-      max_context_window: maxContext,
-      auto_compact_token_limit: compact,
+      context_window: number('CODEX_CONTEXT_WINDOW', id, 'context-window'),
+      max_context_window: number(
+        'CODEX_MAX_CONTEXT_WINDOW',
+        id,
+        'max-context-window',
+      ),
+      auto_compact_token_limit: number(
+        'CODEX_AUTO_COMPACT_TOKEN_LIMIT',
+        id,
+        'auto-compact-token-limit',
+      ),
       effective_context_window_percent: 95,
       supported_reasoning_levels: [],
       shell_type: 'shell_command',
@@ -176,19 +188,7 @@ async function codexLaunch(agent, argv, env, tempRoot, { codexVersion } = {}) {
   // reaches Codex; this launch builds its own exclude override above.
   delete resolved.SUBC_CODEX_USER_EXCLUDES;
   delete resolved.SUBC_CODEX_SNAPSHOT_OFF;
-  const context = positiveInteger(
-    resolved.CODEX_CONTEXT_WINDOW,
-    'context-window',
-  );
-  const maxContext = positiveInteger(
-    resolved.CODEX_MAX_CONTEXT_WINDOW,
-    'max-context-window',
-  );
-  const compact = positiveInteger(
-    resolved.CODEX_AUTO_COMPACT_TOKEN_LIMIT,
-    'auto-compact-token-limit',
-  );
-  const catalog = codexCatalog(resolved, context, maxContext, compact);
+  const catalog = codexCatalog(resolved);
   // Validate all flags before creating a temporary directory.
   positiveInteger(resolved.CODEX_STREAM_IDLE_TIMEOUT_MS, 'stream-idle-timeout');
   const threads = positiveInteger(
@@ -240,7 +240,7 @@ function dshOverlay(env, context, maxTokens) {
   const models = modelIds(env)
     .map(
       (id) =>
-        `          - id: '${id}'\n            name: '${id}'\n${modelSupportsVision(id) ? '            input: [text, image]\n' : ''}            contextWindow: ${context}\n            maxTokens: ${maxTokens}`,
+        `          - id: '${id}'\n            name: '${id}'\n${modelSupportsVision(id) ? '            input: [text, image]\n' : ''}            contextWindow: ${positiveInteger(modelWindow(env, 'DEEPSEEK_HARNESS_CONTEXT_WINDOW', id), 'DEEPSEEK_HARNESS_CONTEXT_WINDOW')}\n            maxTokens: ${maxTokens}`,
     )
     .join('\n');
   return `- id: llm-pi-ai\n  config:\n    providers:\n      subconscious:\n        apiKeyEnv: SUBCONSCIOUS_API_KEY\n        displayName: Subconscious Gateway\n        api: openai-completions\n        baseURL: !!js process.env.SUBCONSCIOUS_DSH_BASE_URL\n        headers:\n          x-subconscious-client: deepseek-harness\n        compat:\n          supportsDeveloperRole: false\n          maxTokensField: max_tokens\n        defaultContextWindow: ${context}\n        defaultMaxTokens: ${maxTokens}\n        models:\n${models}\n- id: agent-default-model\n  config:\n    provider: subconscious\n    model: '${env.MODEL}'\n`;
